@@ -1,0 +1,101 @@
+# rusTorrent
+
+rusTorrent is a small BitTorrent client written in Rust. It has a minimal desktop GUI and a command-line interface. The protocol work is done by [librqbit](https://github.com/ikatson/rqbit).
+
+## Build
+
+```sh
+cargo build --release                        # GUI and CLI, binary at target/release/rt
+cargo build --release --no-default-features  # CLI only, no GUI dependencies
+```
+
+### macOS app
+
+```sh
+scripts/macos-app.sh               # build rusTorrent.app and install it into /Applications
+scripts/macos-app.sh --no-install  # only build target/release/rusTorrent.app
+```
+
+Run the script again after changing the code to replace the installed app. The app is signed ad hoc for this Mac only, so it is not meant for copying to other machines.
+
+### Linux
+
+It builds and runs on macOS and Linux. On Ubuntu and other Debian-based distributions, install the build tools first:
+
+```sh
+sudo apt install build-essential pkg-config libssl-dev
+```
+
+Rust itself comes from [rustup](https://rustup.rs). The compiler packaged by Ubuntu is too old for this project.
+
+The GUI runs on both X11 and Wayland and needs OpenGL, which every Ubuntu desktop install already has. On a minimal system without a desktop, these are the runtime packages:
+
+```sh
+sudo apt install libgl1 libegl1 libxkbcommon0 libxkbcommon-x11-0 libx11-6 libxcursor1 libxi6 libxrandr2 libwayland-client0 libwayland-egl1
+```
+
+The file dialogs use the desktop's own picker through xdg-desktop-portal, which Ubuntu desktops ship. The CLI needs none of the GUI packages.
+
+## Command line
+
+The command is `rt`.
+
+```sh
+rt get <SOURCE>... [-o DIR] [--seed]
+rt list-files <SOURCE>
+rt gui [SOURCE]...
+```
+
+`SOURCE` is a magnet link, a path to a `.torrent` file, or an http(s) URL of one.
+
+`rt get` shows one progress line per torrent and exits with status 0 when every torrent is complete. With `--seed` it keeps seeding until you press Ctrl-C. Ctrl-C stops cleanly with exit status 130. Run the same command into the same `-o` folder again to resume. Existing data is checked and only the missing pieces are fetched. When stdout is not a terminal, it prints a plain line every 5 seconds instead of redrawing.
+
+`rt list-files` prints a torrent's files and sizes without downloading anything.
+
+## GUI
+
+Run `rt` with no arguments, or `rt gui <SOURCE>...` to open the window with torrents already added. To add a torrent, use any of these:
+
+- Click "+ Add", then paste a magnet link or a `.torrent` URL and press Enter, or pick a file with "Open .torrent...".
+- Paste a magnet link anywhere in the window when no text field has focus.
+- Drop a `.torrent` file on the window.
+- On macOS, click a magnet link in the browser or open a `.torrent` file. The installed app registers itself as the handler for both. If another torrent app already owns them, pick rusTorrent once from the browser's prompt or from the file's Get Info window.
+
+The window is a table of torrents with a toolbar above it and a details panel below it. The toolbar acts on the selected row. Apart from "+ Add", its buttons are icons with a tooltip. The first is Pause, Resume or Retry, depending on the torrent's state. Then come Stop, Show in Finder (Show in folder on Linux) and Remove, which asks whether to keep or delete the downloaded files. Right-click a torrent for the same actions plus Copy magnet link. The Filter field narrows the table by name.
+
+Pause and Stop both halt a torrent until you resume it. They differ when rusTorrent restarts. A paused torrent starts again, and a stopped one stays stopped. Double-click a finished torrent to open it in the file manager. Double-clicking any other torrent opens its details.
+
+The details panel has two tabs. Overview shows state, peers, sizes, speeds, ETA, the folder and the info hash. Files lists each file with its size and progress. The arrow at the right of the panel collapses it to a one-line summary.
+
+Keyboard shortcuts work when no text field has focus. The up and down arrows move the selection, Space runs the first toolbar action, and Delete or Backspace removes. The status bar shows total speeds and the download folder. Click the folder to change it. The window follows the system light or dark setting and redraws about once per second while torrents are active.
+
+The gear button at the right of the toolbar, or Cmd+, (Ctrl+, on Linux), opens Settings:
+
+- Download to. The folder new torrents are saved in.
+- Keep seeding to other peers. When this is off, a torrent pauses as soon as it finishes. Resuming a finished torrent by hand keeps it seeding until you pause it again.
+- Open rusTorrent when you log in. On macOS this adds `~/Library/LaunchAgents/local.rust-torrent.rusTorrent.plist`, which shows up in System Settings under General, Login Items. On Linux it adds `~/.config/autostart/rustorrent.desktop`. Unticking the box removes the file. If you move the app, tick the box again so it points at the new place.
+- Download limit and Upload limit. Each one is off by default and takes a value in KB/s.
+- Port. Off means a free port is picked on every launch. Fixed keeps one port, which helps if you forward it on the router yourself. If the fixed port is taken, rusTorrent falls back to a free one.
+- Forward the port on the router (UPnP). On by default.
+
+Changes save as you make them. Speed limits and seeding apply right away, and port changes apply the next time rusTorrent starts.
+
+When you quit and reopen rusTorrent, every torrent comes back in the state you left it. Unfinished downloads continue from where they stopped, paused torrents start again, stopped torrents stay stopped, and links that were still fetching metadata are added again.
+
+The GUI keeps its state in the per-user data folder, which is `~/Library/Application Support/rust-torrent` on macOS and `~/.local/share/rust-torrent` on Linux:
+
+- `session/` holds the torrent list and resume data, so torrents come back after a restart.
+- `dht.json` holds the DHT routing table.
+- `settings.json` holds the settings above.
+- `pending.json` holds torrents that were still being added, such as a magnet link waiting for metadata.
+- `stopped.json` holds the info hashes of stopped torrents.
+
+The CLI keeps no state of its own. Resuming works from the files already in the output folder.
+
+## Tests
+
+```sh
+cargo test --release
+```
+
+The integration tests seed a random multi-file torrent from a local librqbit session. They download it through the app's engine with DHT off and compare the bytes. They also check that the torrent list survives an engine restart, and that a paused torrent starts again after a restart while a stopped one does not.

@@ -1,0 +1,1058 @@
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use anyhow::Context;
+use eframe::egui::{
+    self, Align2, Color32, CornerRadius, FontId, Key, Rect, RichText, Sense, Stroke, Ui, pos2,
+    text::{LayoutJob, TextFormat, TextWrapping},
+    vec2,
+};
+use rust_torrent::engine::{Engine, EngineConfig, TorrentDetails, TorrentId, TorrentRow, TorrentState};
+
+use crate::fmt::{Bytes, Eta};
+
+mod autostart;
+mod open_urls;
+mod settings;
+use settings::Settings;
+
+type Inbox = Arc<Mutex<Option<Vec<TorrentRow>>>>;
+
+const ROW_H: f32 = 34.0;
+const HEAD_H: f32 = 26.0;
+const PAD: f32 = 14.0;
+const GAP: f32 = 12.0;
+/// Progress, Down, Up and ETA; the name column takes what is left.
+const COLS: [f32; 4] = [120.0, 74.0, 74.0, 62.0];
+const INSPECTOR_BODY_H: f32 = 132.0;
+const TOOL_W: f32 = 36.0;
+const TOOL_H: f32 = 30.0;
+
+pub fn run(rt: &tokio::runtime::Runtime, sources: Vec<String>) -> anyhow::Result<()> {
+    let dirs = directories::ProjectDirs::from("", "", "rust-torrent")
+        .context("cannot determine a data folder for this user")?;
+    let state_dir = dirs.data_dir().to_owned();
+    let settings = Settings::load(&state_dir)?;
+
+    let engine = rt.block_on(Engine::start(EngineConfig {
+        download_dir: settings.download_dir.clone(),
+        state_dir: Some(state_dir.clone()),
+        discovery: true,
+        peers: Vec::new(),
+        listen_port: settings.listen_port,
+        upnp: settings.upnp,
+        limits: settings.limits(),
+        seed: settings.seed,
+    }))?;
+    for source in &sources {
+        engine.add(source, Some(settings.download_dir.clone()));
+    }
+
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title("rusTorrent")
+            .with_inner_size([760.0, 460.0])
+            .with_min_inner_size([600.0, 300.0])
+            .with_drag_and_drop(true),
+        ..Default::default()
+    };
+
+    open_urls::listen();
+    let app_engine = engine.clone();
+    eframe::run_native(
+        "rust-torrent",
+        options,
+        Box::new(move |cc| {
+            open_urls::attach(&cc.egui_ctx);
+            let inbox = Inbox::default();
+            let ctx = cc.egui_ctx.clone();
+            let sink = inbox.clone();
+            app_engine.watch(Duration::from_secs(1), move |rows| {
+                *sink.lock().unwrap() = Some(rows);
+                ctx.request_repaint();
+            });
+            let rows = app_engine.snapshot();
+            Ok(Box::new(App {
+                selected: rows.first().map(|r| r.id),
+                rows,
+                engine: app_engine,
+                inbox,
+                filter: String::new(),
+                add_link: None,
+                inspector: Inspector { open: true, tab: Tab::Overview },
+                details: None,
+                launched_with: (settings.listen_port, settings.upnp),
+                settings,
+                state_dir,
+                settings_open: false,
+                login_error: None,
+                confirm_remove: None,
+            }))
+        }),
+    )
+    .map_err(|e| anyhow::anyhow!("GUI failed: {e}"))?;
+
+    rt.block_on(engine.shutdown());
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Tab {
+    Overview,
+    Files,
+}
+
+struct Inspector {
+    open: bool,
+    tab: Tab,
+}
+
+/// Everything that can be done to one torrent, from the toolbar, the row menu or the keyboard.
+#[derive(Clone, Copy, PartialEq)]
+enum Action {
+    Pause,
+    Resume,
+    Retry,
+    Stop,
+    Reveal,
+    CopyMagnet,
+    Remove,
+}
+
+impl Action {
+    /// What the first toolbar button and the space bar do for `row`.
+    fn primary(row: &TorrentRow) -> Option<Action> {
+        match (&row.state, row.id) {
+            (TorrentState::Downloading | TorrentState::Seeding | TorrentState::Checking, _) => Some(Action::Pause),
+            (TorrentState::Paused | TorrentState::Stopped, _) => Some(Action::Resume),
+            // librqbit restarts an errored torrent on unpause. A failed add has nothing to restart.
+            (TorrentState::Error(_), TorrentId::Managed(_)) => Some(Action::Retry),
+            (TorrentState::Error(_), TorrentId::Adding(_)) | (TorrentState::Resolving, _) => None,
+        }
+    }
+
+    fn allowed(self, row: &TorrentRow) -> bool {
+        let managed = matches!(row.id, TorrentId::Managed(_));
+        match self {
+            Action::Pause | Action::Resume | Action::Retry => Action::primary(row) == Some(self),
+            Action::Stop => {
+                managed
+                    && matches!(
+                        row.state,
+                        TorrentState::Downloading | TorrentState::Seeding | TorrentState::Checking | TorrentState::Paused
+                    )
+            }
+            Action::Reveal | Action::CopyMagnet => managed,
+            Action::Remove => true,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Action::Pause => "Pause",
+            Action::Resume => "Resume",
+            Action::Retry => "Retry",
+            Action::Stop => "Stop",
+            Action::Reveal if cfg!(target_os = "macos") => "Show in Finder",
+            Action::Reveal => "Show in folder",
+            Action::CopyMagnet => "Copy magnet link",
+            Action::Remove => "Remove…",
+        }
+    }
+
+    fn hint(self) -> &'static str {
+        match self {
+            Action::Pause => "Pause until you resume it or quit rusTorrent (Space)",
+            Action::Resume => "Resume (Space)",
+            Action::Retry => "Retry (Space)",
+            Action::Stop => "Stop, and stay stopped after rusTorrent restarts",
+            Action::Remove => "Remove (Delete)",
+            other => other.label(),
+        }
+    }
+
+    fn icon(self) -> Icon {
+        match self {
+            Action::Pause => Icon::Pause,
+            Action::Resume => Icon::Play,
+            Action::Retry => Icon::Retry,
+            Action::Stop => Icon::Stop,
+            Action::Reveal => Icon::Folder,
+            Action::CopyMagnet => Icon::Copy,
+            Action::Remove => Icon::Trash,
+        }
+    }
+}
+
+/// Drawn as shapes because egui's bundled fonts carry no icon glyphs.
+#[derive(Clone, Copy)]
+enum Icon {
+    Pause,
+    Play,
+    Retry,
+    Stop,
+    Folder,
+    Copy,
+    Trash,
+    Gear,
+}
+
+impl Icon {
+    fn atom(self, size: f32) -> egui::Atom<'static> {
+        egui::Atom::paint(vec2(size, size), move |ui, args| self.paint(ui.painter(), args.rect, args.fallback_text_color))
+    }
+
+    fn button(self, label: &str) -> egui::Button<'_> {
+        egui::Button::new((self.atom(14.0), label))
+    }
+
+    fn toolbar_button(self) -> egui::Button<'static> {
+        egui::Button::new(self.atom(18.0)).min_size(vec2(TOOL_W, TOOL_H))
+    }
+
+    fn paint(self, p: &egui::Painter, r: Rect, color: Color32) {
+        let stroke = Stroke::new(1.4, color);
+        let at = |x: f32, y: f32| pos2(r.left() + x * r.width(), r.top() + y * r.height());
+        match self {
+            Icon::Pause => {
+                for x in [0.3, 0.7] {
+                    p.line_segment([at(x, 0.2), at(x, 0.8)], Stroke::new(2.4, color));
+                }
+            }
+            Icon::Play => {
+                p.add(egui::Shape::convex_polygon(vec![at(0.25, 0.15), at(0.85, 0.5), at(0.25, 0.85)], color, Stroke::NONE));
+            }
+            Icon::Retry => {
+                let (c, radius) = (r.center(), r.width() * 0.34);
+                let point = |deg: f32| c + radius * egui::Vec2::angled(deg.to_radians());
+                let arc: Vec<_> = (0..=20).map(|i| point(-60.0 + 290.0 * i as f32 / 20.0)).collect();
+                p.add(egui::Shape::line(arc, stroke));
+                let tip = point(-60.0);
+                p.add(egui::Shape::convex_polygon(
+                    vec![tip + vec2(-3.5, -1.0), tip + vec2(1.5, -3.5), tip + vec2(1.0, 2.0)],
+                    color,
+                    Stroke::NONE,
+                ));
+            }
+            Icon::Stop => {
+                p.rect_filled(Rect::from_center_size(r.center(), r.size() * 0.6), CornerRadius::same(2), color);
+            }
+            Icon::Folder => {
+                let outline = vec![
+                    at(0.08, 0.25), at(0.4, 0.25), at(0.5, 0.36), at(0.92, 0.36), at(0.92, 0.82), at(0.08, 0.82), at(0.08, 0.25),
+                ];
+                p.add(egui::Shape::line(outline, stroke));
+            }
+            Icon::Copy => {
+                p.rect_stroke(
+                    Rect::from_min_max(at(0.32, 0.12), at(0.88, 0.7)),
+                    CornerRadius::same(2),
+                    stroke,
+                    egui::StrokeKind::Middle,
+                );
+                p.add(egui::Shape::line(vec![at(0.22, 0.3), at(0.12, 0.3), at(0.12, 0.88), at(0.68, 0.88), at(0.68, 0.8)], stroke));
+            }
+            Icon::Trash => {
+                p.line_segment([at(0.12, 0.25), at(0.88, 0.25)], stroke);
+                p.add(egui::Shape::line(vec![at(0.38, 0.25), at(0.38, 0.12), at(0.62, 0.12), at(0.62, 0.25)], stroke));
+                p.add(egui::Shape::line(vec![at(0.22, 0.25), at(0.28, 0.88), at(0.72, 0.88), at(0.78, 0.25)], stroke));
+                for x in [0.42, 0.58] {
+                    p.line_segment([at(x, 0.42), at(x, 0.72)], stroke);
+                }
+            }
+            Icon::Gear => {
+                let (c, w) = (r.center(), r.width());
+                for i in 0..8 {
+                    let dir = egui::Vec2::angled(i as f32 * std::f32::consts::FRAC_PI_4);
+                    p.line_segment([c + dir * w * 0.3, c + dir * w * 0.47], Stroke::new(2.4, color));
+                }
+                p.circle_stroke(c, w * 0.3, Stroke::new(1.8, color));
+                p.circle_stroke(c, w * 0.1, stroke);
+            }
+        }
+    }
+}
+
+struct App {
+    engine: Engine,
+    inbox: Inbox,
+    rows: Vec<TorrentRow>,
+    selected: Option<TorrentId>,
+    filter: String,
+    /// `Some` while the add dialog is open, holding what has been typed so far.
+    add_link: Option<String>,
+    inspector: Inspector,
+    /// For `selected`, refreshed whenever the rows or the selection change.
+    details: Option<(TorrentId, TorrentDetails)>,
+    settings: Settings,
+    state_dir: PathBuf,
+    settings_open: bool,
+    login_error: Option<String>,
+    /// Port and UPnP the engine started with; changing them takes a restart.
+    launched_with: (u16, bool),
+    confirm_remove: Option<(TorrentId, String)>,
+}
+
+impl App {
+    fn add(&mut self, source: &str) {
+        let id = self.engine.add(source, Some(self.settings.download_dir.clone()));
+        self.set_rows(self.engine.snapshot());
+        self.selected = Some(id);
+    }
+
+    /// Keeps the selection on the same row position when its id disappears, which is what
+    /// happens when a torrent finishes resolving and turns from `Adding` into `Managed`.
+    fn set_rows(&mut self, rows: Vec<TorrentRow>) {
+        let old_index = self.selected.and_then(|id| self.rows.iter().position(|r| r.id == id));
+        if self.selected.is_none_or(|id| !rows.iter().any(|r| r.id == id)) {
+            self.selected = match old_index {
+                Some(i) if !rows.is_empty() => Some(rows[i.min(rows.len() - 1)].id),
+                _ => rows.first().map(|r| r.id),
+            };
+        }
+        self.rows = rows;
+        self.details = None;
+    }
+
+    fn selected_row(&self) -> Option<&TorrentRow> {
+        let id = self.selected?;
+        self.rows.iter().find(|r| r.id == id)
+    }
+
+    fn selected_details(&mut self) -> Option<&TorrentDetails> {
+        let id = self.selected?;
+        if self.details.as_ref().is_none_or(|(for_id, _)| *for_id != id) {
+            self.details = self.engine.details(id).map(|d| (id, d));
+        }
+        self.details.as_ref().map(|(_, d)| d)
+    }
+
+    fn visible(&self) -> Vec<usize> {
+        let needle = self.filter.trim().to_lowercase();
+        (0..self.rows.len())
+            .filter(|&i| needle.is_empty() || self.rows[i].name.to_lowercase().contains(&needle))
+            .collect()
+    }
+
+    fn run(&mut self, ctx: &egui::Context, action: Action, row: &TorrentRow) {
+        if !action.allowed(row) {
+            return;
+        }
+        match action {
+            Action::Pause => self.engine.pause(row.id),
+            Action::Resume | Action::Retry => self.engine.resume(row.id),
+            Action::Stop => self.engine.stop(row.id),
+            Action::Reveal => {
+                if let Some(details) = self.engine.details(row.id) {
+                    reveal(&details);
+                }
+            }
+            Action::CopyMagnet => {
+                if let Some(details) = self.engine.details(row.id) {
+                    ctx.copy_text(magnet_link(&details.info_hash, &row.name));
+                }
+            }
+            Action::Remove => self.confirm_remove = Some((row.id, row.name.clone())),
+        }
+    }
+
+    /// Saves `settings` and applies whatever can change while running.
+    fn apply(&mut self, settings: Settings) {
+        if settings == self.settings {
+            return;
+        }
+        settings.save(&self.state_dir);
+        self.engine.set_seed(settings.seed);
+        self.engine.set_limits(settings.limits());
+        self.settings = settings;
+    }
+
+    fn pick_download_dir(&mut self) {
+        if let Some(dir) = rfd::FileDialog::new().set_directory(&self.settings.download_dir).pick_folder() {
+            self.apply(Settings { download_dir: dir, ..self.settings.clone() });
+        }
+    }
+
+    fn keyboard(&mut self, ui: &Ui) {
+        if ui.input_mut(|i| i.consume_shortcut(&SETTINGS_SHORTCUT)) {
+            self.settings_open = true;
+        }
+        if ui.memory(|m| m.focused().is_some())
+            || self.add_link.is_some()
+            || self.confirm_remove.is_some()
+            || self.settings_open
+        {
+            return;
+        }
+        let (up, down, space, delete, pasted) = ui.input(|i| {
+            let pasted = i.events.iter().find_map(|e| match e {
+                egui::Event::Paste(text) => Some(text.trim().to_owned()),
+                _ => None,
+            });
+            (
+                i.key_pressed(Key::ArrowUp),
+                i.key_pressed(Key::ArrowDown),
+                i.key_pressed(Key::Space),
+                i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace),
+                pasted,
+            )
+        });
+        if let Some(text) = pasted
+            && looks_like_source(&text)
+        {
+            self.add(&text);
+            return;
+        }
+        if up || down {
+            let visible = self.visible();
+            let at = self
+                .selected
+                .and_then(|id| visible.iter().position(|&i| self.rows[i].id == id));
+            let next = match (at, down) {
+                (None, _) => 0,
+                (Some(p), true) => (p + 1).min(visible.len().saturating_sub(1)),
+                (Some(p), false) => p.saturating_sub(1),
+            };
+            if let Some(&i) = visible.get(next) {
+                self.selected = Some(self.rows[i].id);
+            }
+        }
+        if let Some(row) = self.selected_row().cloned() {
+            if space && let Some(action) = Action::primary(&row) {
+                self.run(ui.ctx(), action, &row);
+            }
+            if delete {
+                self.run(ui.ctx(), Action::Remove, &row);
+            }
+        }
+    }
+
+    fn toolbar(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let add = egui::Button::new(RichText::new("+ Add").color(Color32::WHITE))
+                .fill(accent(ui))
+                .min_size(vec2(0.0, TOOL_H));
+            if ui.add(add).on_hover_text("Add a magnet link, URL or .torrent file").clicked() {
+                self.add_link = Some(String::new());
+            }
+            ui.separator();
+
+            let row = self.selected_row().cloned();
+            let primary = row.as_ref().and_then(Action::primary).unwrap_or(Action::Pause);
+            for action in [primary, Action::Stop, Action::Reveal, Action::Remove] {
+                let allowed = row.as_ref().is_some_and(|r| action.allowed(r));
+                let button = ui
+                    .add_enabled(allowed, action.icon().toolbar_button())
+                    .on_hover_text(action.hint())
+                    .on_disabled_hover_text(action.hint());
+                if button.clicked()
+                    && let Some(row) = &row
+                {
+                    self.run(ui.ctx(), action, row);
+                }
+            }
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let hint = format!("Settings ({})", ui.ctx().format_shortcut(&SETTINGS_SHORTCUT));
+                if ui.add(Icon::Gear.toolbar_button()).on_hover_text(hint).clicked() {
+                    self.settings_open = true;
+                }
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.filter)
+                        .hint_text("Filter")
+                        .desired_width(150.0),
+                );
+            });
+        });
+    }
+
+    fn table(&mut self, ui: &mut Ui) {
+        let visible = self.visible();
+        if self.rows.is_empty() {
+            ui.centered_and_justified(|ui| {
+                ui.weak("Click + Add, paste a magnet link, or drop a .torrent file on this window.");
+            });
+            return;
+        }
+
+        let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEAD_H), Sense::hover());
+        let weak = ui.visuals().weak_text_color();
+        let small = FontId::proportional(11.0);
+        let [name, progress, down, up, eta] = columns(head);
+        let p = ui.painter();
+        text(p, name, "Name", &small, weak, Align2::LEFT_CENTER);
+        text(p, progress, "Progress", &small, weak, Align2::LEFT_CENTER);
+        text(p, down, "Down", &small, weak, Align2::RIGHT_CENTER);
+        text(p, up, "Up", &small, weak, Align2::RIGHT_CENTER);
+        text(p, eta, "ETA", &small, weak, Align2::RIGHT_CENTER);
+        rule(ui, head);
+
+        let mut reveal_selected = false;
+        let mut chosen: Option<(Action, TorrentRow)> = None;
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for &i in &visible {
+                let row = &self.rows[i];
+                let selected = self.selected == Some(row.id);
+                let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::click());
+                paint_row(ui, rect, row, selected, resp.hovered());
+                if resp.clicked() || resp.secondary_clicked() {
+                    self.selected = Some(row.id);
+                }
+                resp.context_menu(|ui| {
+                    if let Some(action) = row_menu(ui, row) {
+                        chosen = Some((action, row.clone()));
+                    }
+                });
+                if resp.double_clicked() {
+                    if row.total_bytes > 0 && row.done_bytes == row.total_bytes {
+                        reveal_selected = true;
+                    } else {
+                        self.inspector.open = true;
+                    }
+                }
+            }
+            if visible.is_empty() {
+                ui.add_space(12.0);
+                ui.vertical_centered(|ui| ui.weak("No torrent matches the filter."));
+            }
+        });
+        if reveal_selected && let Some(details) = self.selected_details() {
+            reveal(details);
+        }
+        if let Some((action, row)) = chosen {
+            self.run(ui.ctx(), action, &row);
+        }
+    }
+
+    fn inspector_header(&mut self, ui: &mut Ui) {
+        let summary = self.selected_row().map(|row| {
+            let size = if row.total_bytes == 0 {
+                "size unknown".to_owned()
+            } else {
+                format!("{} of {}", Bytes(row.done_bytes), Bytes(row.total_bytes))
+            };
+            format!("{}  ·  {size}  ·  {} {}", row.state.label(), row.peers, plural(row.peers, "peer"))
+        });
+        ui.horizontal(|ui| {
+            if self.inspector.open {
+                for (tab, label) in [(Tab::Overview, "Overview"), (Tab::Files, "Files")] {
+                    if ui.selectable_label(self.inspector.tab == tab, label).clicked() {
+                        self.inspector.tab = tab;
+                    }
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let arrow = if self.inspector.open { "▾" } else { "▴" };
+                if ui
+                    .add(egui::Button::new(RichText::new(arrow).monospace().size(15.0)).frame(false))
+                    .on_hover_text(if self.inspector.open { "Hide details" } else { "Show details" })
+                    .clicked()
+                {
+                    self.inspector.open = !self.inspector.open;
+                }
+                if let Some(summary) = summary {
+                    ui.add(egui::Label::new(RichText::new(summary).weak()).truncate());
+                }
+            });
+        });
+    }
+
+    fn inspector_body(&mut self, ui: &mut Ui) {
+        let Some(row) = self.selected_row().cloned() else {
+            ui.weak("Select a torrent to see its details.");
+            return;
+        };
+        let tab = self.inspector.tab;
+        let details = self.selected_details().cloned();
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| match tab {
+            Tab::Overview => overview(ui, &row, details.as_ref()),
+            Tab::Files => files(ui, details.as_ref()),
+        });
+    }
+
+    fn status(&mut self, ui: &mut Ui) {
+        let (down, up) = self
+            .rows
+            .iter()
+            .fold((0, 0), |(d, u), r| (d + r.down_bps, u + r.up_bps));
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 14.0;
+            rate(ui, "↓", down);
+            rate(ui, "↑", up);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let n = self.rows.len();
+                ui.weak(format!("{n} {}", plural(n as u32, "torrent")));
+                let folder = egui::Button::new(RichText::new(tilde(&self.settings.download_dir)).weak()).frame(false);
+                if ui.add(folder).on_hover_text("Change the download folder").clicked() {
+                    self.pick_download_dir();
+                }
+            });
+        });
+    }
+
+    fn add_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut link) = self.add_link.take() else { return };
+        let mut keep_open = true;
+        let modal = egui::Modal::new(egui::Id::unique("add_torrent")).show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.strong("Add torrent");
+            ui.add_space(8.0);
+            let edit = ui.add(
+                egui::TextEdit::singleline(&mut link)
+                    .hint_text("Magnet link or .torrent URL")
+                    .desired_width(f32::INFINITY),
+            );
+            if !edit.has_focus() && link.is_empty() {
+                edit.request_focus();
+            }
+            let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let can_add = !link.trim().is_empty();
+                if (ui.add_enabled(can_add, egui::Button::new("Add")).clicked() || enter) && can_add {
+                    self.add(link.trim());
+                    keep_open = false;
+                }
+                if ui.button("Open .torrent…").clicked() {
+                    if let Some(files) = rfd::FileDialog::new().add_filter("Torrent", &["torrent"]).pick_files() {
+                        for f in files {
+                            self.add(&f.to_string_lossy());
+                        }
+                    }
+                    keep_open = false;
+                }
+                if ui.button("Cancel").clicked() {
+                    keep_open = false;
+                }
+            });
+        });
+        if keep_open && !modal.should_close() {
+            self.add_link = Some(link);
+        }
+    }
+
+    fn settings_dialog(&mut self, ctx: &egui::Context) {
+        if !self.settings_open {
+            return;
+        }
+        let mut edited = self.settings.clone();
+        let mut pick_folder = false;
+        let modal = egui::Modal::new(egui::Id::unique("settings")).show(ctx, |ui| {
+            ui.set_width(440.0);
+            ui.strong("Settings");
+            ui.add_space(10.0);
+            egui::Grid::new("settings_grid")
+                .num_columns(2)
+                .spacing(vec2(16.0, 10.0))
+                .show(ui, |ui| {
+                    ui.weak("Download to");
+                    ui.horizontal(|ui| {
+                        ui.label(tilde(&edited.download_dir));
+                        pick_folder = ui.button("Change…").clicked();
+                    });
+                    ui.end_row();
+
+                    ui.weak("When done");
+                    ui.checkbox(&mut edited.seed, "Keep seeding to other peers");
+                    ui.end_row();
+
+                    ui.weak("At login");
+                    let mut at_login = autostart::enabled();
+                    if ui.checkbox(&mut at_login, "Open rusTorrent when you log in").changed() {
+                        self.login_error = autostart::set(at_login).err().map(|e| format!("{e:#}"));
+                    }
+                    ui.end_row();
+
+                    ui.weak("Download limit");
+                    limit_editor(ui, &mut edited.down_limit);
+                    ui.end_row();
+
+                    ui.weak("Upload limit");
+                    limit_editor(ui, &mut edited.up_limit);
+                    ui.end_row();
+
+                    ui.weak("Port");
+                    ui.horizontal(|ui| {
+                        let mut fixed = edited.listen_port != 0;
+                        if ui.checkbox(&mut fixed, "Fixed").changed() {
+                            edited.listen_port = if fixed { self.engine.listen_port().unwrap_or(51413) } else { 0 };
+                        }
+                        if fixed {
+                            ui.add(egui::DragValue::new(&mut edited.listen_port).range(1024..=65535));
+                        }
+                        if let Some(port) = self.engine.listen_port() {
+                            ui.weak(format!("listening on {port}"));
+                        }
+                    });
+                    ui.end_row();
+
+                    ui.label("");
+                    ui.checkbox(&mut edited.upnp, "Forward the port on the router (UPnP)");
+                    ui.end_row();
+                });
+            if let Some(e) = &self.login_error {
+                ui.add_space(6.0);
+                ui.colored_label(ui.visuals().error_fg_color, e);
+            }
+            if (edited.listen_port, edited.upnp) != self.launched_with {
+                ui.add_space(6.0);
+                ui.weak("Port changes apply the next time rusTorrent starts.");
+            }
+            ui.add_space(10.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Done").clicked() {
+                    self.settings_open = false;
+                }
+            });
+        });
+        if modal.should_close() {
+            self.settings_open = false;
+        }
+        self.apply(edited);
+        if pick_folder {
+            self.pick_download_dir();
+        }
+    }
+
+    fn remove_dialog(&mut self, ctx: &egui::Context) {
+        let Some((id, name)) = self.confirm_remove.clone() else {
+            return;
+        };
+        let modal = egui::Modal::new(egui::Id::unique("confirm_remove")).show(ctx, |ui| {
+            ui.set_max_width(360.0);
+            ui.label(format!("Remove \"{name}\"?"));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Remove").clicked() {
+                    self.engine.remove(id, false);
+                    self.confirm_remove = None;
+                }
+                if ui.button("Remove and delete files").clicked() {
+                    self.engine.remove(id, true);
+                    self.confirm_remove = None;
+                }
+                if ui.button("Cancel").clicked() {
+                    self.confirm_remove = None;
+                }
+            });
+        });
+        if modal.should_close() {
+            self.confirm_remove = None;
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let fresh = self.inbox.lock().unwrap().take();
+        if let Some(rows) = fresh {
+            self.set_rows(rows);
+        }
+
+        let dropped: Vec<PathBuf> = ui.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_owned())
+                .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("torrent")))
+                .collect()
+        });
+        for path in dropped {
+            self.add(&path.to_string_lossy());
+        }
+        for source in open_urls::take() {
+            self.add(&source);
+        }
+        self.keyboard(ui);
+
+        let pane = ui.visuals().faint_bg_color;
+        egui::Panel::top("toolbar")
+            .frame(egui::Frame::new().fill(pane).inner_margin(egui::Margin::symmetric(10, 7)))
+            .show(ui, |ui| self.toolbar(ui));
+
+        egui::Panel::bottom("status")
+            .frame(egui::Frame::new().fill(ui.visuals().panel_fill).inner_margin(egui::Margin::symmetric(14, 4)))
+            .show(ui, |ui| self.status(ui));
+
+        egui::Panel::bottom("inspector")
+            .resizable(false)
+            .frame(egui::Frame::new().fill(pane).inner_margin(egui::Margin::symmetric(8, 4)))
+            .show(ui, |ui| {
+                self.inspector_header(ui);
+                if self.inspector.open {
+                    ui.separator();
+                    ui.allocate_ui(vec2(ui.available_width(), INSPECTOR_BODY_H), |ui| {
+                        ui.set_min_height(INSPECTOR_BODY_H);
+                        egui::Frame::new()
+                            .inner_margin(egui::Margin::symmetric(6, 2))
+                            .show(ui, |ui| self.inspector_body(ui));
+                    });
+                }
+            });
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(ui.visuals().panel_fill))
+            .show(ui, |ui| self.table(ui));
+
+        self.add_dialog(ui.ctx());
+        self.remove_dialog(ui.ctx());
+        self.settings_dialog(ui.ctx());
+    }
+}
+
+fn overview(ui: &mut Ui, row: &TorrentRow, details: Option<&TorrentDetails>) {
+    if let TorrentState::Error(e) = &row.state {
+        ui.add(egui::Label::new(RichText::new(e).color(ui.visuals().error_fg_color)).wrap());
+        ui.add_space(4.0);
+    }
+    let size = if row.total_bytes == 0 {
+        "-".to_owned()
+    } else {
+        format!("{} / {}", Bytes(row.done_bytes), Bytes(row.total_bytes))
+    };
+    let folder = details.map_or("-".to_owned(), |d| tilde(&d.folder));
+    let hash = details.map_or("-", |d| d.info_hash.as_str());
+    let half = ((ui.available_width() - 2.0 * 92.0 - 3.0 * 12.0) / 2.0).max(60.0);
+    egui::Grid::new("overview")
+        .num_columns(4)
+        .min_col_width(92.0)
+        .spacing(vec2(12.0, 6.0))
+        .show(ui, |ui| {
+            let pair = |ui: &mut Ui, key: &str, value: RichText| {
+                ui.weak(key);
+                ui.scope(|ui| {
+                    ui.set_width(half);
+                    ui.add(egui::Label::new(value).truncate());
+                });
+            };
+            pair(ui, "State", RichText::new(row.state.label()));
+            pair(ui, "Peers", RichText::new(row.peers.to_string()));
+            ui.end_row();
+            pair(ui, "Downloaded", RichText::new(size));
+            pair(ui, "ETA", RichText::new(Eta(row.eta).to_string()));
+            ui.end_row();
+            pair(ui, "Down", RichText::new(format!("{}/s", Bytes(row.down_bps))));
+            pair(ui, "Up", RichText::new(format!("{}/s", Bytes(row.up_bps))));
+            ui.end_row();
+            pair(ui, "Saved in", RichText::new(folder));
+            pair(ui, "Info hash", RichText::new(hash).monospace().size(11.0));
+            ui.end_row();
+        });
+}
+
+fn files(ui: &mut Ui, details: Option<&TorrentDetails>) {
+    let Some(files) = details.map(|d| &d.files).filter(|f| !f.is_empty()) else {
+        ui.weak("The file list appears once the torrent's metadata has been fetched.");
+        return;
+    };
+    for f in files {
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
+        let pct = (f.done * 100).checked_div(f.len).unwrap_or(100);
+        let font = FontId::proportional(12.5);
+        let weak = ui.visuals().weak_text_color();
+        let p = ui.painter();
+        let path = rect.with_max_x(rect.right() - 140.0);
+        let size = Rect::from_x_y_ranges(rect.right() - 136.0..=rect.right() - 50.0, rect.y_range());
+        let done = Rect::from_x_y_ranges(rect.right() - 46.0..=rect.right(), rect.y_range());
+        text(p, path, &f.path.display().to_string(), &font, ui.visuals().text_color(), Align2::LEFT_CENTER);
+        text(p, size, &Bytes(f.len).to_string(), &font, weak, Align2::RIGHT_CENTER);
+        text(p, done, &format!("{pct}%"), &font, weak, Align2::RIGHT_CENTER);
+        rule(ui, rect);
+    }
+}
+
+fn paint_row(ui: &Ui, rect: Rect, row: &TorrentRow, selected: bool, hovered: bool) {
+    let v = ui.visuals();
+    let p = ui.painter();
+    if selected {
+        p.rect_filled(rect, CornerRadius::ZERO, v.selection.bg_fill.gamma_multiply(0.45));
+    } else if hovered {
+        p.rect_filled(rect, CornerRadius::ZERO, v.faint_bg_color);
+    }
+    rule(ui, rect);
+
+    let [name, progress, down, up, eta] = columns(rect);
+    let color = state_color(&row.state, v);
+    let dot = pos2(name.left() + 4.0, name.center().y);
+    if row.state == TorrentState::Resolving {
+        p.circle_stroke(dot, 3.5, Stroke::new(1.2, color));
+    } else {
+        p.circle_filled(dot, 4.0, color);
+    }
+
+    let font = FontId::proportional(13.0);
+    let strong = v.strong_text_color();
+    let dim = if selected { v.text_color() } else { v.weak_text_color() };
+    text(p, name.with_min_x(name.left() + 16.0), &row.name, &font, strong, Align2::LEFT_CENTER);
+
+    let track = Rect::from_center_size(
+        pos2(progress.left() + (progress.width() - 38.0) / 2.0, progress.center().y),
+        vec2(progress.width() - 38.0, 4.0),
+    );
+    p.rect_filled(track, CornerRadius::same(2), v.extreme_bg_color);
+    if row.total_bytes > 0 {
+        let fill = track.with_max_x(track.left() + track.width() * row.fraction());
+        p.rect_filled(fill, CornerRadius::same(2), color);
+        let pct = format!("{:.0}%", row.fraction() * 100.0);
+        let small = FontId::proportional(11.0);
+        text(p, progress.with_min_x(track.right()), &pct, &small, v.weak_text_color(), Align2::RIGHT_CENTER);
+    }
+
+    let speed = |bps: u64| if bps == 0 { "-".to_owned() } else { format!("{}/s", Bytes(bps)) };
+    text(p, down, &speed(row.down_bps), &font, dim, Align2::RIGHT_CENTER);
+    text(p, up, &speed(row.up_bps), &font, dim, Align2::RIGHT_CENTER);
+    text(p, eta, &Eta(row.eta).to_string(), &font, dim, Align2::RIGHT_CENTER);
+}
+
+fn columns(rect: Rect) -> [Rect; 5] {
+    let inner = rect.shrink2(vec2(PAD, 0.0));
+    let fixed: f32 = COLS.iter().sum::<f32>() + GAP * COLS.len() as f32;
+    let name = inner.with_max_x(inner.right() - fixed);
+    let mut x = name.right() + GAP;
+    let mut out = [name; 5];
+    for (slot, w) in out[1..].iter_mut().zip(COLS) {
+        *slot = Rect::from_x_y_ranges(x..=x + w, inner.y_range());
+        x += w + GAP;
+    }
+    out
+}
+
+/// One line of text in `rect`, cut with an ellipsis when it does not fit.
+fn text(p: &egui::Painter, rect: Rect, s: &str, font: &FontId, color: Color32, align: Align2) {
+    let mut job = LayoutJob::single_section(s.to_owned(), TextFormat::simple(font.clone(), color));
+    job.wrap = TextWrapping::truncate_at_width(rect.width().max(0.0));
+    let galley = p.layout_job(job);
+    let pos = align.align_size_within_rect(galley.size(), rect).min;
+    p.galley(pos, galley, color);
+}
+
+fn rule(ui: &Ui, rect: Rect) {
+    let stroke = Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color);
+    ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, stroke);
+}
+
+fn accent(ui: &Ui) -> Color32 {
+    if ui.visuals().dark_mode {
+        Color32::from_rgb(0x4d, 0x7c, 0xf0)
+    } else {
+        Color32::from_rgb(0x3a, 0x6f, 0xf0)
+    }
+}
+
+fn state_color(state: &TorrentState, v: &egui::Visuals) -> Color32 {
+    let dark = v.dark_mode;
+    let pick = |light: [u8; 3], night: [u8; 3]| {
+        let [r, g, b] = if dark { night } else { light };
+        Color32::from_rgb(r, g, b)
+    };
+    match state {
+        TorrentState::Downloading => pick([0x3a, 0x6f, 0xf0], [0x6f, 0x98, 0xff]),
+        TorrentState::Seeding => pick([0x23, 0xa2, 0x6d], [0x45, 0xc2, 0x8b]),
+        TorrentState::Checking => pick([0xc8, 0x8a, 0x10], [0xe0, 0xa6, 0x3c]),
+        TorrentState::Error(_) => v.error_fg_color,
+        TorrentState::Paused | TorrentState::Stopped | TorrentState::Resolving => v.weak_text_color(),
+    }
+}
+
+/// Opens the torrent in the system file manager: a single file is shown selected in its folder,
+/// a multi-file torrent opens its own folder.
+fn reveal(details: &TorrentDetails) {
+    let target = match details.files.as_slice() {
+        [only] => details.folder.join(&only.path),
+        _ => details.folder.clone(),
+    };
+    let target = if target.exists() { target } else { details.folder.clone() };
+    #[cfg(target_os = "macos")]
+    let result = if target.is_dir() {
+        std::process::Command::new("open").arg(&target).spawn()
+    } else {
+        std::process::Command::new("open").arg("-R").arg(&target).spawn()
+    };
+    #[cfg(target_os = "windows")]
+    let result = if target.is_dir() {
+        std::process::Command::new("explorer").arg(&target).spawn()
+    } else {
+        std::process::Command::new("explorer").arg(format!("/select,{}", target.display())).spawn()
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let result = std::process::Command::new("xdg-open")
+        .arg(if target.is_dir() { &target } else { &details.folder })
+        .spawn();
+    if let Err(e) = result {
+        eprintln!("revealing {}: {e}", target.display());
+    }
+}
+
+fn row_menu(ui: &mut Ui, row: &TorrentRow) -> Option<Action> {
+    let mut chosen = None;
+    let primary = Action::primary(row).unwrap_or(Action::Pause);
+    let items = [Some(primary), Some(Action::Stop), None, Some(Action::Reveal), Some(Action::CopyMagnet), None, Some(Action::Remove)];
+    for item in items {
+        let Some(action) = item else {
+            ui.separator();
+            continue;
+        };
+        if ui.add_enabled(action.allowed(row), action.icon().button(action.label())).clicked() {
+            chosen = Some(action);
+            ui.close();
+        }
+    }
+    chosen
+}
+
+/// Trackers are not kept, so the link relies on DHT to find peers.
+fn magnet_link(info_hash: &str, name: &str) -> String {
+    let mut dn = String::new();
+    for b in name.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => dn.push(b as char),
+            _ => dn.push_str(&format!("%{b:02X}")),
+        }
+    }
+    format!("magnet:?xt=urn:btih:{info_hash}&dn={dn}")
+}
+
+const SETTINGS_SHORTCUT: egui::KeyboardShortcut = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, Key::Comma);
+
+fn limit_editor(ui: &mut Ui, limit: &mut settings::Limit) {
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut limit.on, "");
+        ui.add_enabled(
+            limit.on,
+            egui::DragValue::new(&mut limit.kib_per_s).range(1..=1_000_000).suffix(" KB/s").speed(10.0),
+        );
+        if !limit.on {
+            ui.weak("unlimited");
+        }
+    });
+}
+
+fn looks_like_source(text: &str) -> bool {
+    text.starts_with("magnet:")
+        || ((text.starts_with("http://") || text.starts_with("https://")) && text.ends_with(".torrent"))
+}
+
+fn tilde(path: &Path) -> String {
+    match directories::UserDirs::new().and_then(|u| path.strip_prefix(u.home_dir()).ok().map(Path::to_owned)) {
+        Some(rest) => Path::new("~").join(rest).display().to_string(),
+        None => path.display().to_string(),
+    }
+}
+
+/// The arrows exist only in egui's monospace font, the number reads better in the proportional one.
+fn rate(ui: &mut Ui, arrow: &str, bps: u64) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        ui.label(RichText::new(arrow).monospace().weak());
+        ui.weak(format!("{}/s", Bytes(bps)));
+    });
+}
+
+fn plural(n: u32, word: &str) -> String {
+    if n == 1 { word.to_owned() } else { format!("{word}s") }
+}

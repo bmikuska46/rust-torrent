@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>rt - Ledger</title>
+<style>
+  :root {
+    --bg: #f4f4f2; --win: #ffffff; --line: #e6e6e3; --text: #1b1b1a; --muted: #85857f;
+    --soft: #f7f7f5; --accent: #2f6fde; --ok: #2a9d62; --warn: #c98a12; --err: #d0443a;
+    --track: #ececea;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #101010; --win: #191919; --line: #2a2a2a; --text: #ececea; --muted: #8a8a85;
+      --soft: #202020; --accent: #6c9cff; --ok: #4cc38a; --warn: #e3a83a; --err: #f06b60;
+      --track: #2a2a2a;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 24px 0; display: grid; place-items: center; background: var(--bg);
+    font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif; color: var(--text); }
+  .window { width: 760px; height: 460px; background: var(--win); border: 1px solid var(--line);
+    border-radius: 10px; display: flex; flex-direction: column; overflow: hidden;
+    box-shadow: 0 20px 50px rgba(0,0,0,.12); }
+  .chrome { height: 28px; display: flex; align-items: center; gap: 6px; padding: 0 10px; flex: none; }
+  .chrome i { width: 11px; height: 11px; border-radius: 50%; background: var(--line); }
+  .chrome span { flex: 1; text-align: center; color: var(--muted); font-size: 12px; margin-right: 50px; }
+
+  .top { display: flex; gap: 8px; padding: 4px 14px 12px; flex: none; }
+  .add { flex: 1; display: flex; align-items: center; background: var(--soft); border: 1px solid var(--line);
+    border-radius: 7px; padding: 0 4px 0 10px; height: 30px; }
+  .add input { flex: 1; border: 0; background: none; outline: none; color: var(--text); font: inherit; }
+  .add input::placeholder { color: var(--muted); }
+  .add kbd { font: 11px ui-monospace, monospace; color: var(--muted); border: 1px solid var(--line);
+    border-radius: 4px; padding: 1px 5px; }
+  .iconbtn { height: 30px; min-width: 30px; border: 1px solid var(--line); border-radius: 7px; background: var(--win);
+    color: var(--text); display: grid; place-items: center; cursor: pointer; padding: 0 9px; font: inherit; }
+  .iconbtn:hover { background: var(--soft); }
+
+  .list { flex: 1; overflow: auto; border-top: 1px solid var(--line); }
+  .row { position: relative; border-bottom: 1px solid var(--line); }
+  .head { display: grid; grid-template-columns: 14px 1fr auto auto; align-items: center; gap: 10px;
+    padding: 10px 14px 12px; cursor: pointer; }
+  .head:hover { background: var(--soft); }
+  .row.open .head { background: var(--soft); }
+  .chev { color: var(--muted); transition: transform .15s; font-size: 10px; }
+  .row.open .chev { transform: rotate(90deg); }
+  .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
+  .meta { color: var(--muted); font-variant-numeric: tabular-nums; font-size: 12px; white-space: nowrap; }
+  .meta b { font-weight: 500; color: var(--text); }
+  .acts { display: flex; gap: 2px; opacity: 0; transition: opacity .1s; }
+  .head:hover .acts, .row.open .acts { opacity: 1; }
+  .act { width: 26px; height: 26px; border: 0; border-radius: 6px; background: none; color: var(--muted);
+    cursor: pointer; display: grid; place-items: center; }
+  .act:hover { background: var(--line); color: var(--text); }
+  .act.danger:hover { color: var(--err); }
+  .bar { position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; background: transparent; }
+  .bar > i { display: block; height: 100%; background: var(--accent); }
+  .s-seeding .bar > i { background: var(--ok); }
+  .s-paused .bar > i { background: var(--muted); }
+  .s-checking .bar > i { background: var(--warn); }
+  .s-error .bar > i { background: var(--err); }
+  .dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 6px; vertical-align: 1px; background: var(--accent); }
+  .s-seeding .dot { background: var(--ok); } .s-paused .dot { background: var(--muted); }
+  .s-checking .dot { background: var(--warn); } .s-error .dot { background: var(--err); }
+  .s-resolving .dot { background: transparent; border: 1.5px solid var(--muted); width: 7px; height: 7px; }
+
+  .detail { display: none; padding: 2px 14px 14px 38px; background: var(--soft); }
+  .row.open .detail { display: block; }
+  .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px 16px; margin-bottom: 12px; }
+  .grid div { font-size: 12px; } .grid small { display: block; color: var(--muted); font-size: 11px; }
+  .grid b { font-weight: 500; font-variant-numeric: tabular-nums; }
+  .files { border-top: 1px solid var(--line); padding-top: 8px; }
+  .files summary { cursor: pointer; color: var(--muted); font-size: 12px; list-style: none; }
+  .files summary::before { content: "+ "; } .files[open] summary::before { content: "- "; }
+  .file { display: grid; grid-template-columns: 1fr 70px 44px; gap: 10px; font-size: 12px; padding: 3px 0; }
+  .file span:nth-child(n+2) { color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
+  .path { font: 11px ui-monospace, monospace; color: var(--muted); margin-top: 8px; word-break: break-all; }
+  .errbox { color: var(--err); font-size: 12px; margin-bottom: 10px; }
+
+  .status { height: 28px; flex: none; display: flex; align-items: center; gap: 14px; padding: 0 14px;
+    border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+  .status .sp { flex: 1; }
+  .folder { cursor: pointer; } .folder:hover { color: var(--text); }
+</style>
+</head>
+<body>
+<div class="window">
+  <div class="chrome"><i></i><i></i><i></i><span>rt</span></div>
+  <div class="top">
+    <label class="add">
+      <input placeholder="Paste a magnet link or .torrent URL, or drop a file anywhere">
+      <kbd>Enter</kbd>
+    </label>
+    <button class="iconbtn" title="Open .torrent">
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 4.5h4l1.5 1.5H14v6.5H2z"/></svg>
+    </button>
+  </div>
+  <div class="list" id="list"></div>
+  <div class="status">
+    <span>&darr; <b id="down"></b></span><span>&uarr; <b id="up"></b></span>
+    <span class="sp"></span>
+    <span class="folder" title="Change download folder">~/Downloads &#9662;</span>
+    <span id="count"></span>
+  </div>
+</div>
+
+<script>
+const T = [
+  { name: "ubuntu-24.04.2-desktop-amd64.iso", state: "downloading", done: 3.71, total: 5.98, down: "8.4 MiB/s", up: "412 KiB/s", peers: 48, eta: "4m 32s",
+    files: [["ubuntu-24.04.2-desktop-amd64.iso", "5.98 GiB", "62%"]], hash: "b4c1 9a72 e0f3 1d44 7a55 2c19 8e0b 6fd2 33a1 90cc" },
+  { name: "Big Buck Bunny (2008) 4K", state: "seeding", done: 1.24, total: 1.24, down: "0 B/s", up: "1.1 MiB/s", peers: 12, eta: "-",
+    files: [["bbb_sunflower_2160p_60fps.mp4", "1.19 GiB", "100%"], ["poster.jpg", "412 KiB", "100%"], ["README.txt", "2 KiB", "100%"]], hash: "dd82 55ec 7a10 3be4 9f21 0c6d e8a5 7714 c2b0 51fe" },
+  { name: "debian-13.2.0-amd64-netinst.iso", state: "checking", done: 0.52, total: 0.64, down: "0 B/s", up: "0 B/s", peers: 0, eta: "-",
+    files: [["debian-13.2.0-amd64-netinst.iso", "644 MiB", "81%"]], hash: "71aa 0f3e 88b2 c19d 4e07 a6f5 1b9c 2d80 e3f4 0a56" },
+  { name: "archlinux-2026.11.01-x86_64.iso", state: "paused", done: 0.41, total: 1.21, down: "0 B/s", up: "0 B/s", peers: 0, eta: "-",
+    files: [["archlinux-2026.11.01-x86_64.iso", "1.21 GiB", "34%"]], hash: "3e9f 1172 ab0c d4e8 5f61 07b3 c9a2 e44d 81f0 6b2e" },
+  { name: "magnet:?xt=urn:btih:9f3c...e21a", state: "resolving", done: 0, total: 0, down: "0 B/s", up: "0 B/s", peers: 3, eta: "-",
+    files: [], hash: "9f3c 7d0e 41b8 a256 c03f 18e9 d7a4 5b62 0e91 e21a" },
+  { name: "Sintel (2010) 1080p", state: "error", done: 0.31, total: 1.02, down: "0 B/s", up: "0 B/s", peers: 0, eta: "-",
+    err: "No space left on device (os error 28)",
+    files: [["sintel_1080p.mkv", "1.01 GiB", "30%"], ["subs/en.srt", "64 KiB", "0%"]], hash: "c0de 2b7f 99e1 4a83 06d5 f2c8 13b7 a0e9 5c44 7d18" },
+];
+const gb = v => v >= 1 ? v.toFixed(2) + " GiB" : (v * 1024).toFixed(0) + " MiB";
+const I = {
+  pause: '<svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor"><rect x="2.5" y="2" width="2.5" height="8" rx=".5"/><rect x="7" y="2" width="2.5" height="8" rx=".5"/></svg>',
+  play: '<svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor"><path d="M3 2v8l7-4z"/></svg>',
+  retry: '<svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M10 6a4 4 0 1 1-1.2-2.85M10 1.5v2.5H7.5"/></svg>',
+  folder: '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 4.5h4l1.5 1.5H14v6.5H2z"/></svg>',
+  trash: '<svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3"><path d="M2 3h8M4.5 3V1.8h3V3M3 3l.5 7.2h5L9 3"/></svg>',
+};
+function meta(t) {
+  const pct = t.total ? Math.round(t.done / t.total * 100) : 0;
+  switch (t.state) {
+    case "downloading": return `<b>${pct}%</b> &middot; ${t.down} &middot; ${t.eta}`;
+    case "seeding": return `<span class="dot"></span>seeding &middot; &uarr; ${t.up}`;
+    case "checking": return `<span class="dot"></span>checking ${pct}%`;
+    case "paused": return `<span class="dot"></span>paused at ${pct}%`;
+    case "resolving": return `<span class="dot"></span>fetching metadata`;
+    case "error": return `<span class="dot"></span><span style="color:var(--err)">error</span>`;
+  }
+}
+function primary(t) {
+  if (t.state === "paused") return `<button class="act" title="Resume">${I.play}</button>`;
+  if (t.state === "error") return `<button class="act" title="Retry">${I.retry}</button>`;
+  if (t.state === "resolving") return "";
+  return `<button class="act" title="Pause">${I.pause}</button>`;
+}
+function render() {
+  document.getElementById("list").innerHTML = T.map((t, i) => {
+    const pct = t.total ? t.done / t.total * 100 : 0;
+    return `<div class="row s-${t.state}${i === 0 ? " open" : ""}">
+      <div class="head" onclick="toggle(this)">
+        <span class="chev">&#9654;</span>
+        <span class="name">${t.name}</span>
+        <span class="meta">${meta(t)}</span>
+        <span class="acts" onclick="event.stopPropagation()">${primary(t)}
+          <button class="act" title="Show in folder">${I.folder}</button>
+          <button class="act danger" title="Remove">${I.trash}</button></span>
+      </div>
+      <div class="detail">
+        ${t.err ? `<div class="errbox">${t.err}</div>` : ""}
+        <div class="grid">
+          <div><small>Size</small><b>${t.total ? gb(t.done) + " / " + gb(t.total) : "unknown"}</b></div>
+          <div><small>Down / Up</small><b>${t.down} / ${t.up}</b></div>
+          <div><small>Peers</small><b>${t.peers}</b></div>
+          <div><small>ETA</small><b>${t.eta}</b></div>
+        </div>
+        ${t.files.length ? `<details class="files"><summary>${t.files.length} file${t.files.length > 1 ? "s" : ""}</summary>
+          ${t.files.map(f => `<div class="file"><span>${f[0]}</span><span>${f[1]}</span><span>${f[2]}</span></div>`).join("")}</details>` : ""}
+        <div class="path">~/Downloads &middot; ${t.hash}</div>
+      </div>
+      <div class="bar"><i style="width:${pct}%"></i></div>
+    </div>`;
+  }).join("");
+  document.getElementById("down").textContent = "8.4 MiB/s";
+  document.getElementById("up").textContent = "1.5 MiB/s";
+  document.getElementById("count").textContent = T.length + " torrents";
+}
+function toggle(h) { h.parentElement.classList.toggle("open"); }
+render();
+</script>
+</body>
+</html>
