@@ -399,8 +399,9 @@ impl App {
     fn toolbar(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            let add = egui::Button::new((Icon::Plus.text(14.0).color(Color32::WHITE), RichText::new("Add").color(Color32::WHITE)))
-                .fill(theme::palette(ui.visuals()).accent)
+            let p = theme::palette(ui.visuals());
+            let add = egui::Button::new((Icon::Plus.text(14.0).color(p.on_accent), RichText::new("Add").color(p.on_accent)))
+                .fill(p.accent)
                 .min_size(vec2(0.0, TOOL_H));
             if ui.add(add).on_hover_text("Add a magnet link, URL or .torrent file").clicked() {
                 self.add_link = Some(String::new());

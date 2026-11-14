@@ -17,6 +17,8 @@ pub struct Palette {
     /// Selected row.
     pub sel: Color32,
     pub accent: Color32,
+    /// Text and icons on an `accent` fill.
+    pub on_accent: Color32,
     pub ok: Color32,
     pub warn: Color32,
     pub err: Color32,
@@ -37,6 +39,7 @@ impl Palette {
         muted: hex(0x7c818c),
         sel: hex(0xe3ebfb),
         accent: hex(0x3a6ff0),
+        on_accent: Color32::WHITE,
         ok: hex(0x23a26d),
         warn: hex(0xc88a10),
         err: hex(0xd64538),
@@ -51,6 +54,7 @@ impl Palette {
         muted: hex(0x858b97),
         sel: hex(0x1f2a40),
         accent: hex(0x6f98ff),
+        on_accent: hex(0x0d0e10),
         ok: hex(0x45c28b),
         warn: hex(0xe0a63c),
         err: hex(0xf06a5d),
