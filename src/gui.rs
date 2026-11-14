@@ -17,7 +17,9 @@ use crate::fmt::{Bytes, Eta};
 mod autostart;
 mod open_urls;
 mod settings;
+mod theme;
 use settings::Settings;
+use theme::Palette;
 
 type Inbox = Arc<Mutex<Option<Vec<TorrentRow>>>>;
 
@@ -66,6 +68,7 @@ pub fn run(rt: &tokio::runtime::Runtime, sources: Vec<String>) -> anyhow::Result
         "rust-torrent",
         options,
         Box::new(move |cc| {
+            theme::install(&cc.egui_ctx);
             open_urls::attach(&cc.egui_ctx);
             let inbox = Inbox::default();
             let ctx = cc.egui_ctx.clone();
@@ -187,7 +190,6 @@ impl Action {
     }
 }
 
-/// Drawn as shapes because egui's bundled fonts carry no icon glyphs.
 #[derive(Clone, Copy)]
 enum Icon {
     Pause,
@@ -198,81 +200,45 @@ enum Icon {
     Copy,
     Trash,
     Gear,
+    Plus,
+    ArrowDown,
+    ArrowUp,
+    CaretDown,
+    CaretUp,
+    Search,
 }
 
 impl Icon {
-    fn atom(self, size: f32) -> egui::Atom<'static> {
-        egui::Atom::paint(vec2(size, size), move |ui, args| self.paint(ui.painter(), args.rect, args.fallback_text_color))
+    /// Codepoints in Phosphor regular.
+    fn glyph(self) -> &'static str {
+        match self {
+            Icon::Pause => "\u{E39E}",
+            Icon::Play => "\u{E3D0}",
+            Icon::Retry => "\u{E036}",
+            Icon::Stop => "\u{E46C}",
+            Icon::Folder => "\u{E256}",
+            Icon::Copy => "\u{E1CA}",
+            Icon::Trash => "\u{E4A6}",
+            Icon::Gear => "\u{E272}",
+            Icon::Plus => "\u{E3D4}",
+            Icon::ArrowDown => "\u{E03E}",
+            Icon::ArrowUp => "\u{E08E}",
+            Icon::CaretDown => "\u{E136}",
+            Icon::CaretUp => "\u{E13C}",
+            Icon::Search => "\u{E30C}",
+        }
+    }
+
+    fn text(self, size: f32) -> RichText {
+        RichText::new(self.glyph()).family(theme::icons()).size(size)
     }
 
     fn button(self, label: &str) -> egui::Button<'_> {
-        egui::Button::new((self.atom(14.0), label))
+        egui::Button::new((self.text(14.0), label))
     }
 
     fn toolbar_button(self) -> egui::Button<'static> {
-        egui::Button::new(self.atom(18.0)).min_size(vec2(TOOL_W, TOOL_H))
-    }
-
-    fn paint(self, p: &egui::Painter, r: Rect, color: Color32) {
-        let stroke = Stroke::new(1.4, color);
-        let at = |x: f32, y: f32| pos2(r.left() + x * r.width(), r.top() + y * r.height());
-        match self {
-            Icon::Pause => {
-                for x in [0.3, 0.7] {
-                    p.line_segment([at(x, 0.2), at(x, 0.8)], Stroke::new(2.4, color));
-                }
-            }
-            Icon::Play => {
-                p.add(egui::Shape::convex_polygon(vec![at(0.25, 0.15), at(0.85, 0.5), at(0.25, 0.85)], color, Stroke::NONE));
-            }
-            Icon::Retry => {
-                let (c, radius) = (r.center(), r.width() * 0.34);
-                let point = |deg: f32| c + radius * egui::Vec2::angled(deg.to_radians());
-                let arc: Vec<_> = (0..=20).map(|i| point(-60.0 + 290.0 * i as f32 / 20.0)).collect();
-                p.add(egui::Shape::line(arc, stroke));
-                let tip = point(-60.0);
-                p.add(egui::Shape::convex_polygon(
-                    vec![tip + vec2(-3.5, -1.0), tip + vec2(1.5, -3.5), tip + vec2(1.0, 2.0)],
-                    color,
-                    Stroke::NONE,
-                ));
-            }
-            Icon::Stop => {
-                p.rect_filled(Rect::from_center_size(r.center(), r.size() * 0.6), CornerRadius::same(2), color);
-            }
-            Icon::Folder => {
-                let outline = vec![
-                    at(0.08, 0.25), at(0.4, 0.25), at(0.5, 0.36), at(0.92, 0.36), at(0.92, 0.82), at(0.08, 0.82), at(0.08, 0.25),
-                ];
-                p.add(egui::Shape::line(outline, stroke));
-            }
-            Icon::Copy => {
-                p.rect_stroke(
-                    Rect::from_min_max(at(0.32, 0.12), at(0.88, 0.7)),
-                    CornerRadius::same(2),
-                    stroke,
-                    egui::StrokeKind::Middle,
-                );
-                p.add(egui::Shape::line(vec![at(0.22, 0.3), at(0.12, 0.3), at(0.12, 0.88), at(0.68, 0.88), at(0.68, 0.8)], stroke));
-            }
-            Icon::Trash => {
-                p.line_segment([at(0.12, 0.25), at(0.88, 0.25)], stroke);
-                p.add(egui::Shape::line(vec![at(0.38, 0.25), at(0.38, 0.12), at(0.62, 0.12), at(0.62, 0.25)], stroke));
-                p.add(egui::Shape::line(vec![at(0.22, 0.25), at(0.28, 0.88), at(0.72, 0.88), at(0.78, 0.25)], stroke));
-                for x in [0.42, 0.58] {
-                    p.line_segment([at(x, 0.42), at(x, 0.72)], stroke);
-                }
-            }
-            Icon::Gear => {
-                let (c, w) = (r.center(), r.width());
-                for i in 0..8 {
-                    let dir = egui::Vec2::angled(i as f32 * std::f32::consts::FRAC_PI_4);
-                    p.line_segment([c + dir * w * 0.3, c + dir * w * 0.47], Stroke::new(2.4, color));
-                }
-                p.circle_stroke(c, w * 0.3, Stroke::new(1.8, color));
-                p.circle_stroke(c, w * 0.1, stroke);
-            }
-        }
+        egui::Button::new(self.text(17.0)).frame_when_inactive(false).min_size(vec2(TOOL_W, TOOL_H))
     }
 }
 
@@ -433,8 +399,8 @@ impl App {
     fn toolbar(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            let add = egui::Button::new(RichText::new("+ Add").color(Color32::WHITE))
-                .fill(accent(ui))
+            let add = egui::Button::new((Icon::Plus.text(14.0).color(Color32::WHITE), RichText::new("Add").color(Color32::WHITE)))
+                .fill(theme::palette(ui.visuals()).accent)
                 .min_size(vec2(0.0, TOOL_H));
             if ui.add(add).on_hover_text("Add a magnet link, URL or .torrent file").clicked() {
                 self.add_link = Some(String::new());
@@ -463,6 +429,7 @@ impl App {
                 }
                 ui.add(
                     egui::TextEdit::singleline(&mut self.filter)
+                        .prefix(Icon::Search.text(13.0).weak())
                         .hint_text("Filter")
                         .desired_width(150.0),
                 );
@@ -479,6 +446,7 @@ impl App {
             return;
         }
 
+        ui.spacing_mut().item_spacing.y = 0.0;
         let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEAD_H), Sense::hover());
         let weak = ui.visuals().weak_text_color();
         let small = FontId::proportional(11.0);
@@ -494,7 +462,6 @@ impl App {
         let mut reveal_selected = false;
         let mut chosen: Option<(Action, TorrentRow)> = None;
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
             for &i in &visible {
                 let row = &self.rows[i];
                 let selected = self.selected == Some(row.id);
@@ -540,16 +507,22 @@ impl App {
         });
         ui.horizontal(|ui| {
             if self.inspector.open {
+                let p = theme::palette(ui.visuals());
                 for (tab, label) in [(Tab::Overview, "Overview"), (Tab::Files, "Files")] {
-                    if ui.selectable_label(self.inspector.tab == tab, label).clicked() {
+                    let button = if self.inspector.tab == tab {
+                        egui::Button::new(RichText::new(label).color(p.text)).fill(p.win).stroke(Stroke::new(1.0, p.line))
+                    } else {
+                        egui::Button::new(RichText::new(label).color(p.muted)).frame_when_inactive(false)
+                    };
+                    if ui.add(button.corner_radius(5).min_size(vec2(0.0, 24.0))).clicked() {
                         self.inspector.tab = tab;
                     }
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let arrow = if self.inspector.open { "▾" } else { "▴" };
+                let caret = if self.inspector.open { Icon::CaretDown } else { Icon::CaretUp };
                 if ui
-                    .add(egui::Button::new(RichText::new(arrow).monospace().size(15.0)).frame(false))
+                    .add(egui::Button::new(caret.text(14.0).weak()).frame_when_inactive(false).min_size(vec2(24.0, 24.0)))
                     .on_hover_text(if self.inspector.open { "Hide details" } else { "Show details" })
                     .clicked()
                 {
@@ -582,8 +555,8 @@ impl App {
             .fold((0, 0), |(d, u), r| (d + r.down_bps, u + r.up_bps));
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 14.0;
-            rate(ui, "↓", down);
-            rate(ui, "↑", up);
+            rate(ui, Icon::ArrowDown, down);
+            rate(ui, Icon::ArrowUp, up);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let n = self.rows.len();
                 ui.weak(format!("{n} {}", plural(n as u32, "torrent")));
@@ -598,9 +571,9 @@ impl App {
     fn add_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut link) = self.add_link.take() else { return };
         let mut keep_open = true;
-        let modal = egui::Modal::new(egui::Id::unique("add_torrent")).show(ctx, |ui| {
+        let modal = egui::Modal::new(egui::Id::unique("add_torrent")).frame(theme::dialog(ctx)).show(ctx, |ui| {
             ui.set_width(420.0);
-            ui.strong("Add torrent");
+            ui.heading("Add torrent");
             ui.add_space(8.0);
             let edit = ui.add(
                 egui::TextEdit::singleline(&mut link)
@@ -642,9 +615,9 @@ impl App {
         }
         let mut edited = self.settings.clone();
         let mut pick_folder = false;
-        let modal = egui::Modal::new(egui::Id::unique("settings")).show(ctx, |ui| {
+        let modal = egui::Modal::new(egui::Id::unique("settings")).frame(theme::dialog(ctx)).show(ctx, |ui| {
             ui.set_width(440.0);
-            ui.strong("Settings");
+            ui.heading("Settings");
             ui.add_space(10.0);
             egui::Grid::new("settings_grid")
                 .num_columns(2)
@@ -723,7 +696,7 @@ impl App {
         let Some((id, name)) = self.confirm_remove.clone() else {
             return;
         };
-        let modal = egui::Modal::new(egui::Id::unique("confirm_remove")).show(ctx, |ui| {
+        let modal = egui::Modal::new(egui::Id::unique("confirm_remove")).frame(theme::dialog(ctx)).show(ctx, |ui| {
             ui.set_max_width(360.0);
             ui.label(format!("Remove \"{name}\"?"));
             ui.add_space(8.0);
@@ -770,18 +743,18 @@ impl eframe::App for App {
         }
         self.keyboard(ui);
 
-        let pane = ui.visuals().faint_bg_color;
+        let p = theme::palette(ui.visuals());
         egui::Panel::top("toolbar")
-            .frame(egui::Frame::new().fill(pane).inner_margin(egui::Margin::symmetric(10, 7)))
+            .frame(egui::Frame::new().fill(p.pane).inner_margin(egui::Margin::symmetric(10, 7)))
             .show(ui, |ui| self.toolbar(ui));
 
         egui::Panel::bottom("status")
-            .frame(egui::Frame::new().fill(ui.visuals().panel_fill).inner_margin(egui::Margin::symmetric(14, 4)))
+            .frame(egui::Frame::new().fill(p.win).inner_margin(egui::Margin::symmetric(14, 4)))
             .show(ui, |ui| self.status(ui));
 
         egui::Panel::bottom("inspector")
             .resizable(false)
-            .frame(egui::Frame::new().fill(pane).inner_margin(egui::Margin::symmetric(8, 4)))
+            .frame(egui::Frame::new().fill(p.pane).inner_margin(egui::Margin::symmetric(8, 4)))
             .show(ui, |ui| {
                 self.inspector_header(ui);
                 if self.inspector.open {
@@ -796,7 +769,7 @@ impl eframe::App for App {
             });
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(ui.visuals().panel_fill))
+            .frame(egui::Frame::new().fill(p.win))
             .show(ui, |ui| self.table(ui));
 
         self.add_dialog(ui.ctx());
@@ -867,17 +840,17 @@ fn files(ui: &mut Ui, details: Option<&TorrentDetails>) {
 }
 
 fn paint_row(ui: &Ui, rect: Rect, row: &TorrentRow, selected: bool, hovered: bool) {
-    let v = ui.visuals();
+    let palette = theme::palette(ui.visuals());
     let p = ui.painter();
     if selected {
-        p.rect_filled(rect, CornerRadius::ZERO, v.selection.bg_fill.gamma_multiply(0.45));
+        p.rect_filled(rect, CornerRadius::ZERO, palette.sel);
     } else if hovered {
-        p.rect_filled(rect, CornerRadius::ZERO, v.faint_bg_color);
+        p.rect_filled(rect, CornerRadius::ZERO, palette.pane);
     }
     rule(ui, rect);
 
     let [name, progress, down, up, eta] = columns(rect);
-    let color = state_color(&row.state, v);
+    let color = state_color(&row.state, palette);
     let dot = pos2(name.left() + 4.0, name.center().y);
     if row.state == TorrentState::Resolving {
         p.circle_stroke(dot, 3.5, Stroke::new(1.2, color));
@@ -886,21 +859,20 @@ fn paint_row(ui: &Ui, rect: Rect, row: &TorrentRow, selected: bool, hovered: boo
     }
 
     let font = FontId::proportional(13.0);
-    let strong = v.strong_text_color();
-    let dim = if selected { v.text_color() } else { v.weak_text_color() };
-    text(p, name.with_min_x(name.left() + 16.0), &row.name, &font, strong, Align2::LEFT_CENTER);
+    let dim = if selected { palette.text } else { palette.muted };
+    text(p, name.with_min_x(name.left() + 16.0), &row.name, &font, palette.text, Align2::LEFT_CENTER);
 
     let track = Rect::from_center_size(
         pos2(progress.left() + (progress.width() - 38.0) / 2.0, progress.center().y),
         vec2(progress.width() - 38.0, 4.0),
     );
-    p.rect_filled(track, CornerRadius::same(2), v.extreme_bg_color);
+    p.rect_filled(track, CornerRadius::same(2), palette.track);
     if row.total_bytes > 0 {
         let fill = track.with_max_x(track.left() + track.width() * row.fraction());
         p.rect_filled(fill, CornerRadius::same(2), color);
         let pct = format!("{:.0}%", row.fraction() * 100.0);
         let small = FontId::proportional(11.0);
-        text(p, progress.with_min_x(track.right()), &pct, &small, v.weak_text_color(), Align2::RIGHT_CENTER);
+        text(p, progress.with_min_x(track.right()), &pct, &small, palette.muted, Align2::RIGHT_CENTER);
     }
 
     let speed = |bps: u64| if bps == 0 { "-".to_owned() } else { format!("{}/s", Bytes(bps)) };
@@ -932,30 +904,17 @@ fn text(p: &egui::Painter, rect: Rect, s: &str, font: &FontId, color: Color32, a
 }
 
 fn rule(ui: &Ui, rect: Rect) {
-    let stroke = Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color);
+    let stroke = Stroke::new(1.0, theme::palette(ui.visuals()).line);
     ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, stroke);
 }
 
-fn accent(ui: &Ui) -> Color32 {
-    if ui.visuals().dark_mode {
-        Color32::from_rgb(0x4d, 0x7c, 0xf0)
-    } else {
-        Color32::from_rgb(0x3a, 0x6f, 0xf0)
-    }
-}
-
-fn state_color(state: &TorrentState, v: &egui::Visuals) -> Color32 {
-    let dark = v.dark_mode;
-    let pick = |light: [u8; 3], night: [u8; 3]| {
-        let [r, g, b] = if dark { night } else { light };
-        Color32::from_rgb(r, g, b)
-    };
+fn state_color(state: &TorrentState, p: &Palette) -> Color32 {
     match state {
-        TorrentState::Downloading => pick([0x3a, 0x6f, 0xf0], [0x6f, 0x98, 0xff]),
-        TorrentState::Seeding => pick([0x23, 0xa2, 0x6d], [0x45, 0xc2, 0x8b]),
-        TorrentState::Checking => pick([0xc8, 0x8a, 0x10], [0xe0, 0xa6, 0x3c]),
-        TorrentState::Error(_) => v.error_fg_color,
-        TorrentState::Paused | TorrentState::Stopped | TorrentState::Resolving => v.weak_text_color(),
+        TorrentState::Downloading => p.accent,
+        TorrentState::Seeding => p.ok,
+        TorrentState::Checking => p.warn,
+        TorrentState::Error(_) => p.err,
+        TorrentState::Paused | TorrentState::Stopped | TorrentState::Resolving => p.muted,
     }
 }
 
@@ -1044,11 +1003,10 @@ fn tilde(path: &Path) -> String {
     }
 }
 
-/// The arrows exist only in egui's monospace font, the number reads better in the proportional one.
-fn rate(ui: &mut Ui, arrow: &str, bps: u64) {
+fn rate(ui: &mut Ui, arrow: Icon, bps: u64) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        ui.label(RichText::new(arrow).monospace().weak());
+        ui.label(arrow.text(12.0).weak());
         ui.weak(format!("{}/s", Bytes(bps)));
     });
 }
