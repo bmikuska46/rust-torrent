@@ -52,6 +52,7 @@ strip = true
 name = "rustorrent"
 maintainer = "Branislav Mikuška <bmikuska46@users.noreply.github.com>"
 section = "net"
+extended-description = "rusTorrent downloads and seeds torrents from magnet links and .torrent files. It has a small desktop window and the rt command-line tool."
 # winit and glow load the windowing and GL libraries at runtime, so $auto cannot see them.
 depends = "$auto, libgl1, libegl1, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libxcursor1, libxi6, libxrandr2, libwayland-client0, libwayland-egl1"
 recommends = "xdg-desktop-portal"
