@@ -32,7 +32,10 @@ jobs:
           tool: cargo-deb
 
       - run: cargo test --release
-      - run: cargo build --release
+      - name: Build
+        shell: bash
+        # On Windows this also builds rusTorrent.exe, the GUI without a console window.
+        run: cargo build --release ${{ runner.os == 'Windows' && '--features windows-app' || '' }}
 
       - name: Package .deb
         if: runner.os == 'Linux'
@@ -45,12 +48,12 @@ jobs:
           mkdir dist
           ditto -c -k --keepParent target/release/rusTorrent.app dist/rusTorrent-macos-arm64.zip
 
-      - name: Package Windows exe
+      - name: Package Windows zip
         if: runner.os == 'Windows'
-        shell: bash
+        shell: pwsh
         run: |
-          mkdir dist
-          cp target/release/rt.exe dist/rusTorrent-windows-x64.exe
+          New-Item -ItemType Directory dist | Out-Null
+          Compress-Archive -Path target/release/rusTorrent.exe, target/release/rt.exe, LICENSE -DestinationPath dist/rusTorrent-windows-x64.zip
 
       - uses: actions/upload-artifact@v7
         with:

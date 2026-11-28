@@ -1,14 +1,21 @@
 //! Opening rusTorrent at login. The login entry itself is the setting, so there is no
 //! copy in settings.json that could disagree with it.
 
+#[cfg(windows)]
+pub use windows::{enabled, set};
+
+#[cfg(not(windows))]
 use std::path::{Path, PathBuf};
 
+#[cfg(not(windows))]
 use anyhow::Context;
 
+#[cfg(not(windows))]
 pub fn enabled() -> bool {
     entry().is_some_and(|path| path.exists())
 }
 
+#[cfg(not(windows))]
 pub fn set(on: bool) -> anyhow::Result<()> {
     let path = entry().context("cannot find the home folder")?;
     if !on {
@@ -63,12 +70,12 @@ fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn entry() -> Option<PathBuf> {
     directories::BaseDirs::new().map(|d| d.config_dir().join("autostart/rustorrent.desktop"))
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn contents(exe: &Path) -> String {
     let quoted: String = exe
         .display()
@@ -86,4 +93,38 @@ fn contents(exe: &Path) -> String {
     format!(
         "[Desktop Entry]\nType=Application\nName=rusTorrent\nExec=\"{quoted}\"\nX-GNOME-Autostart-enabled=true\n"
     )
+}
+
+/// Windows starts the programs listed under the per-user Run key at login.
+#[cfg(windows)]
+mod windows {
+    use anyhow::Context;
+    use winreg::{RegKey, enums::HKEY_CURRENT_USER};
+
+    const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+    const VALUE: &str = "rusTorrent";
+
+    pub fn enabled() -> bool {
+        RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey(RUN_KEY)
+            .and_then(|key| key.get_value::<String, _>(VALUE))
+            .is_ok()
+    }
+
+    pub fn set(on: bool) -> anyhow::Result<()> {
+        let (key, _) = RegKey::predef(HKEY_CURRENT_USER).create_subkey(RUN_KEY).context("opening the Run registry key")?;
+        if !on {
+            return match key.delete_value(VALUE) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e).context("removing the Run registry value"),
+                _ => Ok(()),
+            };
+        }
+        let mut exe = std::env::current_exe().context("cannot find the rusTorrent program")?;
+        // rt.exe would open a console window at every login, so prefer the GUI build next to it.
+        let app = exe.with_file_name("rusTorrent.exe");
+        if app.exists() {
+            exe = app;
+        }
+        key.set_value(VALUE, &format!("\"{}\"", exe.display())).context("writing the Run registry value")
+    }
 }
