@@ -7,8 +7,8 @@ rusTorrent is a small BitTorrent client written in Rust. It has a minimal deskto
 Every push to `main` builds the app on GitHub Actions for Ubuntu, Windows and macOS on Apple Silicon. The files are on the run's page under Artifacts. Pushing a tag like `v0.1.0` also publishes them on the [Releases](https://github.com/bmikuska46/rust-torrent/releases) page.
 
 - Ubuntu and other Debian-based distributions: `rusTorrent-linux-amd64.deb`. Install it with `sudo apt install ./rusTorrent-linux-amd64.deb`. This puts `rt` on the PATH, adds rusTorrent to the app menu and registers it for magnet links and `.torrent` files.
-- macOS on Apple Silicon: `rusTorrent-macos-arm64.zip`. Unzip it and move `rusTorrent.app` to Applications. The app is not notarized, so macOS blocks the first launch. Open it once, then click Open Anyway in System Settings, Privacy & Security, or run `xattr -dr com.apple.quarantine /Applications/rusTorrent.app`.
-- Windows: `rusTorrent-windows-x64.zip`. Unzip it anywhere. `rusTorrent.exe` is the app, and `rt.exe` is the same program for the command line. SmartScreen warns about both because they are not signed. Click More info, then Run anyway.
+- macOS on Apple Silicon: `rusTorrent-macos-arm64.dmg`. Open it and drag rusTorrent onto the Applications folder. The app is not notarized, so macOS blocks the first launch. Open it once, then click Open Anyway in System Settings, Privacy & Security, or run `xattr -dr com.apple.quarantine /Applications/rusTorrent.app`.
+- Windows: `rusTorrent-windows-x64.exe`. It is the app itself, with nothing to install, so keep it in a folder of your choice and run it from there. SmartScreen warns about it because it is not signed. Click More info, then Run anyway. The download has no command line; build `rt.exe` from source for that.
 
 ## Build
 

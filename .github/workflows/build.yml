@@ -41,19 +41,22 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo deb --no-build --output dist/rusTorrent-linux-amd64.deb
 
-      - name: Package macOS app
+      - name: Package macOS disk image
         if: runner.os == 'macOS'
         run: |
           scripts/macos-app.sh --no-install
-          mkdir dist
-          ditto -c -k --keepParent target/release/rusTorrent.app dist/rusTorrent-macos-arm64.zip
+          # The disk image shows the app next to an Applications shortcut to drag it onto.
+          mkdir -p dmg dist
+          cp -R target/release/rusTorrent.app dmg/
+          ln -s /Applications dmg/Applications
+          hdiutil create -volname rusTorrent -srcfolder dmg -format UDZO dist/rusTorrent-macos-arm64.dmg
 
-      - name: Package Windows zip
+      - name: Package Windows exe
         if: runner.os == 'Windows'
-        shell: pwsh
+        shell: bash
         run: |
-          New-Item -ItemType Directory dist | Out-Null
-          Compress-Archive -Path target/release/rusTorrent.exe, target/release/rt.exe, LICENSE -DestinationPath dist/rusTorrent-windows-x64.zip
+          mkdir dist
+          cp target/release/rusTorrent.exe dist/rusTorrent-windows-x64.exe
 
       - uses: actions/upload-artifact@v7
         with:

@@ -5,7 +5,7 @@ use eframe::egui::{
     Theme, Visuals, style::WidgetVisuals, vec2,
 };
 
-/// The colors of `ui-designs/opus/design-2-inspector.html`.
+/// The app's colors, one set for light mode and one for dark mode.
 pub struct Palette {
     /// Window, table and input background.
     pub win: Color32,
