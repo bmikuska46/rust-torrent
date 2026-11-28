@@ -8,7 +8,7 @@ Every push to `main` builds the app on GitHub Actions for Ubuntu, Windows and ma
 
 - Ubuntu and other Debian-based distributions: `rusTorrent-linux-amd64.deb`. Install it with `sudo apt install ./rusTorrent-linux-amd64.deb`. This puts `rt` on the PATH, adds rusTorrent to the app menu and registers it for magnet links and `.torrent` files.
 - macOS on Apple Silicon: `rusTorrent-macos-arm64.zip`. Unzip it and move `rusTorrent.app` to Applications. The app is not notarized, so macOS blocks the first launch. Open it once, then click Open Anyway in System Settings, Privacy & Security, or run `xattr -dr com.apple.quarantine /Applications/rusTorrent.app`.
-- Windows: `rusTorrent-windows-x64.exe`. SmartScreen warns about it because it is not signed. Click More info, then Run anyway.
+- Windows: `rusTorrent-windows-x64.zip`. Unzip it anywhere. `rusTorrent.exe` is the app, and `rt.exe` is the same program for the command line. SmartScreen warns about both because they are not signed. Click More info, then Run anyway.
 
 ## Build
 
@@ -16,6 +16,8 @@ Every push to `main` builds the app on GitHub Actions for Ubuntu, Windows and ma
 cargo build --release                        # GUI and CLI, binary at target/release/rt
 cargo build --release --no-default-features  # CLI only, no GUI dependencies
 ```
+
+On Windows, add `--features windows-app` to also get `target/release/rusTorrent.exe`. It is the same program, linked so that it opens without a console window.
 
 ### macOS app
 
@@ -83,7 +85,7 @@ The gear button at the right of the toolbar, or Cmd+, (Ctrl+, on Linux), opens S
 
 - Download to. The folder new torrents are saved in.
 - Keep seeding to other peers. When this is off, a torrent pauses as soon as it finishes. Resuming a finished torrent by hand keeps it seeding until you pause it again.
-- Open rusTorrent when you log in. On macOS this adds `~/Library/LaunchAgents/local.rust-torrent.rusTorrent.plist`, which shows up in System Settings under General, Login Items. On Linux it adds `~/.config/autostart/rustorrent.desktop`. Unticking the box removes the file. If you move the app, tick the box again so it points at the new place.
+- Open rusTorrent when you log in. On macOS this adds `~/Library/LaunchAgents/local.rust-torrent.rusTorrent.plist`, which shows up in System Settings under General, Login Items. On Linux it adds `~/.config/autostart/rustorrent.desktop`. On Windows it adds a `rusTorrent` value under `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`, which shows up in Task Manager under Startup apps. Unticking the box removes the entry. If you move the app, tick the box again so it points at the new place.
 - Download limit and Upload limit. Each one is off by default and takes a value in KB/s.
 - Port. Off means a free port is picked on every launch. Fixed keeps one port, which helps if you forward it on the router yourself. If the fixed port is taken, rusTorrent falls back to a free one.
 - Forward the port on the router (UPnP). On by default.
@@ -109,3 +111,7 @@ cargo test --release
 ```
 
 The integration tests seed a random multi-file torrent from a local librqbit session. They download it through the app's engine with DHT off and compare the bytes. They also check that the torrent list survives an engine restart, and that a paused torrent starts again after a restart while a stopped one does not.
+
+## License
+
+MIT. See [LICENSE](LICENSE). The bundled Inter and Phosphor fonts keep their own licenses, which are next to them in `assets/fonts/`.

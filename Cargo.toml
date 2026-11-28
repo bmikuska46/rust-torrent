@@ -2,6 +2,7 @@
 name = "rust-torrent"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 description = "A small BitTorrent client with a desktop GUI and a CLI"
 repository = "https://github.com/bmikuska46/rust-torrent"
 
@@ -9,9 +10,16 @@ repository = "https://github.com/bmikuska46/rust-torrent"
 name = "rt"
 path = "src/main.rs"
 
+[[bin]]
+name = "rusTorrent"
+path = "src/windows_app.rs"
+required-features = ["windows-app"]
+
 [features]
 default = ["gui"]
-gui = ["dep:eframe", "dep:rfd", "dep:objc2", "dep:objc2-foundation"]
+gui = ["dep:eframe", "dep:rfd", "dep:objc2", "dep:objc2-foundation", "dep:winreg"]
+# Also builds rusTorrent.exe, which opens without a console window. Only useful on Windows.
+windows-app = ["gui"]
 
 [dependencies]
 anyhow = "1"
@@ -29,6 +37,9 @@ rfd = { version = "0.18.0", optional = true, default-features = false, features 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6.5", optional = true }
 objc2-foundation = { version = "0.3.2", optional = true, default-features = false, features = ["std", "NSString"] }
+
+[target.'cfg(windows)'.dependencies]
+winreg = { version = "0.56", optional = true }
 
 [profile.release]
 opt-level = 3
