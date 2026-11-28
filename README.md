@@ -2,6 +2,14 @@
 
 rusTorrent is a small BitTorrent client written in Rust. It has a minimal desktop GUI and a command-line interface. The protocol work is done by [librqbit](https://github.com/ikatson/rqbit).
 
+## Download
+
+Every push to `main` builds the app on GitHub Actions for Ubuntu, Windows and macOS on Apple Silicon. The files are on the run's page under Artifacts. Pushing a tag like `v0.1.0` also publishes them on the [Releases](https://github.com/bmikuska46/rust-torrent/releases) page.
+
+- Ubuntu and other Debian-based distributions: `rusTorrent-linux-amd64.deb`. Install it with `sudo apt install ./rusTorrent-linux-amd64.deb`. This puts `rt` on the PATH, adds rusTorrent to the app menu and registers it for magnet links and `.torrent` files.
+- macOS on Apple Silicon: `rusTorrent-macos-arm64.zip`. Unzip it and move `rusTorrent.app` to Applications. The app is not notarized, so macOS blocks the first launch. Open it once, then click Open Anyway in System Settings, Privacy & Security, or run `xattr -dr com.apple.quarantine /Applications/rusTorrent.app`.
+- Windows: `rusTorrent-windows-x64.exe`. SmartScreen warns about it because it is not signed. Click More info, then Run anyway.
+
 ## Build
 
 ```sh
@@ -16,7 +24,7 @@ scripts/macos-app.sh               # build rusTorrent.app and install it into /A
 scripts/macos-app.sh --no-install  # only build target/release/rusTorrent.app
 ```
 
-Run the script again after changing the code to replace the installed app. The app is signed ad hoc for this Mac only, so it is not meant for copying to other machines.
+Run the script again after changing the code to replace the installed app. The app is signed ad hoc, not with a developer certificate.
 
 ### Linux
 
@@ -33,6 +41,8 @@ The GUI runs on both X11 and Wayland and needs OpenGL, which every Ubuntu deskto
 ```sh
 sudo apt install libgl1 libegl1 libxkbcommon0 libxkbcommon-x11-0 libx11-6 libxcursor1 libxi6 libxrandr2 libwayland-client0 libwayland-egl1
 ```
+
+To build the `.deb` package yourself, install [cargo-deb](https://github.com/kornelski/cargo-deb) with `cargo install cargo-deb`, then run `cargo deb`. The package lands in `target/debian/`.
 
 The file dialogs use the desktop's own picker through xdg-desktop-portal, which Ubuntu desktops ship. The CLI needs none of the GUI packages.
 

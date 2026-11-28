@@ -1,0 +1,74 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest supported Ubuntu, so the .deb also installs on newer releases.
+          - os: ubuntu-22.04
+          - os: windows-latest
+          - os: macos-latest
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libssl-dev
+      - uses: taiki-e/install-action@v2
+        if: runner.os == 'Linux'
+        with:
+          tool: cargo-deb
+
+      - run: cargo test --release
+      - run: cargo build --release
+
+      - name: Package .deb
+        if: runner.os == 'Linux'
+        run: cargo deb --no-build --output dist/rusTorrent-linux-amd64.deb
+
+      - name: Package macOS app
+        if: runner.os == 'macOS'
+        run: |
+          scripts/macos-app.sh --no-install
+          mkdir dist
+          ditto -c -k --keepParent target/release/rusTorrent.app dist/rusTorrent-macos-arm64.zip
+
+      - name: Package Windows exe
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          mkdir dist
+          cp target/release/rt.exe dist/rusTorrent-windows-x64.exe
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rusTorrent-${{ runner.os }}
+          path: dist/*
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v3
+        with:
+          files: dist/*
+          generate_release_notes: true
