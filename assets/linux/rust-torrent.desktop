@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=rusTorrent
+Comment=Download and seed torrents
+Exec=rt gui %U
+Icon=rust-torrent
+Terminal=false
+Categories=Network;FileTransfer;P2P;
+MimeType=x-scheme-handler/magnet;application/x-bittorrent;
+StartupWMClass=rust-torrent

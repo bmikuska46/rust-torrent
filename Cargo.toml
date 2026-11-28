@@ -2,6 +2,8 @@
 name = "rust-torrent"
 version = "0.1.0"
 edition = "2024"
+description = "A small BitTorrent client with a desktop GUI and a CLI"
+repository = "https://github.com/bmikuska46/rust-torrent"
 
 [[bin]]
 name = "rt"
@@ -18,6 +20,7 @@ directories = "6"
 librqbit = { version = "9.1.0", default-features = false, features = ["default-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+url = "2"
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "time", "signal", "sync"] }
 
 eframe = { version = "0.37.0", optional = true, default-features = false, features = ["glow", "default_fonts", "clipboard", "x11", "wayland"] }
@@ -33,3 +36,16 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = true
+
+[package.metadata.deb]
+name = "rustorrent"
+maintainer = "Branislav Mikuška <bmikuska46@users.noreply.github.com>"
+section = "net"
+# winit and glow load the windowing and GL libraries at runtime, so $auto cannot see them.
+depends = "$auto, libgl1, libegl1, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libxcursor1, libxi6, libxrandr2, libwayland-client0, libwayland-egl1"
+recommends = "xdg-desktop-portal"
+assets = [
+    ["target/release/rt", "usr/bin/", "755"],
+    ["assets/linux/rust-torrent.desktop", "usr/share/applications/", "644"],
+    ["assets/linux/rust-torrent.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+]
