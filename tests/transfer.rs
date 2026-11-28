@@ -247,8 +247,9 @@ fn an_unfinished_download_continues_from_where_it_stopped_after_a_restart() {
 
         let first = start().await.unwrap();
         first.add(seeded.torrent_path.to_str().unwrap(), None);
-        let partial = wait_for(&first, "a partial download", |r| r.done_bytes >= PART).await;
-        assert_eq!(partial.state, TorrentState::Downloading, "still downloading at shutdown: {partial:?}");
+        // While checking, done_bytes counts bytes checked, not bytes downloaded, so only a row
+        // that is already downloading shows real progress.
+        wait_for(&first, "a partial download", |r| r.state == TorrentState::Downloading && r.done_bytes >= PART).await;
         first.shutdown().await;
         drop(first);
 
