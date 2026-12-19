@@ -7,11 +7,17 @@ use eframe::egui::{
 
 /// The app's colors, one set for light mode and one for dark mode.
 pub struct Palette {
-    /// Window, table and input background.
+    /// Torrent list background.
     pub win: Color32,
-    /// Toolbar and inspector background, row hover.
+    /// Toolbar and status bar background, row hover.
     pub pane: Color32,
+    /// Details panel background.
+    pub inset: Color32,
+    /// Text field background.
+    pub field: Color32,
     pub line: Color32,
+    /// Rule between torrent rows, fainter than `line`.
+    pub hairline: Color32,
     pub text: Color32,
     pub muted: Color32,
     /// Selected row.
@@ -32,33 +38,39 @@ const fn hex(rgb: u32) -> Color32 {
 
 impl Palette {
     pub const LIGHT: Palette = Palette {
-        win: hex(0xfbfbfc),
-        pane: hex(0xf3f4f6),
-        line: hex(0xe1e3e8),
-        text: hex(0x1d2026),
-        muted: hex(0x7c818c),
-        sel: hex(0xe3ebfb),
+        win: hex(0xffffff),
+        pane: hex(0xf4f5f7),
+        inset: hex(0xf9fafb),
+        field: hex(0xffffff),
+        line: hex(0xe2e4e9),
+        hairline: hex(0xeff0f3),
+        text: hex(0x1b1d22),
+        muted: hex(0x6f7480),
+        sel: hex(0xe5ecfd),
         accent: hex(0x3a6ff0),
         on_accent: Color32::WHITE,
-        ok: hex(0x23a26d),
+        ok: hex(0x1f9d6a),
         warn: hex(0xc88a10),
         err: hex(0xd64538),
-        track: hex(0xe4e6ea),
+        track: hex(0xe3e5ea),
     };
 
     pub const DARK: Palette = Palette {
-        win: hex(0x17181b),
-        pane: hex(0x1d1f23),
-        line: hex(0x2a2d33),
-        text: hex(0xe7e9ee),
-        muted: hex(0x858b97),
-        sel: hex(0x1f2a40),
-        accent: hex(0x6f98ff),
-        on_accent: hex(0x0d0e10),
-        ok: hex(0x45c28b),
+        win: hex(0x191a1e),
+        pane: hex(0x202126),
+        inset: hex(0x1c1d21),
+        field: hex(0x17181c),
+        line: hex(0x32343a),
+        hairline: hex(0x232428),
+        text: hex(0xf0f1f5),
+        muted: hex(0xa1a5b0),
+        sel: hex(0x26334e),
+        accent: hex(0x8baaff),
+        on_accent: hex(0x101933),
+        ok: hex(0x63cda9),
         warn: hex(0xe0a63c),
         err: hex(0xf06a5d),
-        track: hex(0x2a2d33),
+        track: hex(0x393c45),
     };
 }
 
@@ -67,7 +79,7 @@ pub fn palette(visuals: &Visuals) -> &'static Palette {
 }
 
 /// Inter SemiBold, for dialog titles (through [`TextStyle::Heading`]).
-fn semibold() -> FontFamily {
+pub fn semibold() -> FontFamily {
     FontFamily::Name("semibold".into())
 }
 
@@ -131,7 +143,7 @@ fn visuals(theme: Theme, p: &Palette) -> Visuals {
         weak_bg_fill: fill,
         bg_stroke: Stroke::new(1.0, stroke),
         fg_stroke: Stroke::new(1.0, p.text),
-        corner_radius: CornerRadius::same(6),
+        corner_radius: CornerRadius::same(7),
         expansion: 0.0,
     };
     let shadow = |offset: i8, blur: u8, alpha: u8| Shadow { offset: [0, offset], blur, spread: 0, color: Color32::from_black_alpha(alpha) };
@@ -147,7 +159,7 @@ fn visuals(theme: Theme, p: &Palette) -> Visuals {
     v.selection.stroke = Stroke::new(1.0, p.accent);
     v.hyperlink_color = p.accent;
     v.faint_bg_color = p.pane;
-    v.extreme_bg_color = p.win;
+    v.extreme_bg_color = p.field;
     v.code_bg_color = p.pane;
     v.warn_fg_color = p.warn;
     v.error_fg_color = p.err;

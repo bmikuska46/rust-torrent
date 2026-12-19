@@ -1,4 +1,5 @@
 use std::{
+    collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
@@ -23,15 +24,21 @@ use theme::Palette;
 
 type Inbox = Arc<Mutex<Option<Vec<TorrentRow>>>>;
 
-const ROW_H: f32 = 34.0;
-const HEAD_H: f32 = 26.0;
-const PAD: f32 = 14.0;
+const ROW_H: f32 = 36.0;
+const HEAD_H: f32 = 28.0;
+const PAD: f32 = 13.0;
 const GAP: f32 = 12.0;
-/// Progress, Down, Up and ETA; the name column takes what is left.
-const COLS: [f32; 4] = [120.0, 74.0, 74.0, 62.0];
-const INSPECTOR_BODY_H: f32 = 132.0;
-const TOOL_W: f32 = 36.0;
-const TOOL_H: f32 = 30.0;
+/// Progress, Download, Upload and ETA; the name column takes what is left.
+const COLS: [f32; 4] = [140.0, 84.0, 84.0, 64.0];
+const TABS_H: f32 = 33.0;
+const INSPECTOR_BODY_H: f32 = 125.0;
+const STATUS_H: f32 = 28.0;
+const TOOL_W: f32 = 28.0;
+const TOOL_H: f32 = 27.0;
+const KEY_W: f32 = 96.0;
+const GRAPH_H: f32 = 73.0;
+/// Seconds of speed history kept per torrent, one sample per engine update.
+const SAMPLES: usize = 60;
 
 pub fn run(rt: &tokio::runtime::Runtime, sources: Vec<String>) -> anyhow::Result<()> {
     let dirs = directories::ProjectDirs::from("", "", "rust-torrent")
@@ -87,6 +94,7 @@ pub fn run(rt: &tokio::runtime::Runtime, sources: Vec<String>) -> anyhow::Result
                 add_link: None,
                 inspector: Inspector { open: true, tab: Tab::Overview },
                 details: None,
+                history: History::default(),
                 launched_with: (settings.listen_port, settings.upnp),
                 settings,
                 state_dir,
@@ -238,7 +246,7 @@ impl Icon {
     }
 
     fn toolbar_button(self) -> egui::Button<'static> {
-        egui::Button::new(self.text(17.0)).frame_when_inactive(false).min_size(vec2(TOOL_W, TOOL_H))
+        egui::Button::new(self.text(16.0)).frame_when_inactive(false).min_size(vec2(TOOL_W, TOOL_H))
     }
 }
 
@@ -253,6 +261,7 @@ struct App {
     inspector: Inspector,
     /// For `selected`, refreshed whenever the rows or the selection change.
     details: Option<(TorrentId, TorrentDetails)>,
+    history: History,
     settings: Settings,
     state_dir: PathBuf,
     settings_open: bool,
@@ -260,6 +269,27 @@ struct App {
     /// Port and UPnP the engine started with; changing them takes a restart.
     launched_with: (u16, bool),
     confirm_remove: Option<(TorrentId, String)>,
+}
+
+/// Down and up rates of each torrent over the last [`SAMPLES`] engine updates, oldest first.
+#[derive(Default)]
+struct History(HashMap<TorrentId, VecDeque<(u64, u64)>>);
+
+impl History {
+    fn record(&mut self, rows: &[TorrentRow]) {
+        self.0.retain(|id, _| rows.iter().any(|r| r.id == *id));
+        for row in rows {
+            let samples = self.0.entry(row.id).or_default();
+            if samples.len() == SAMPLES {
+                samples.pop_front();
+            }
+            samples.push_back((row.down_bps, row.up_bps));
+        }
+    }
+
+    fn of(&self, id: TorrentId) -> Vec<(u64, u64)> {
+        self.0.get(&id).map(|s| s.iter().copied().collect()).unwrap_or_default()
+    }
 }
 
 impl App {
@@ -398,15 +428,19 @@ impl App {
 
     fn toolbar(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.spacing_mut().item_spacing.x = 2.0;
             let p = theme::palette(ui.visuals());
-            let add = egui::Button::new((Icon::Plus.text(14.0).color(p.on_accent), RichText::new("Add").color(p.on_accent)))
+            let label = RichText::new("Add torrent").family(theme::semibold()).color(p.on_accent);
+            let add = egui::Button::new((Icon::Plus.text(14.0).color(p.on_accent), label))
                 .fill(p.accent)
+                .stroke(Stroke::NONE)
                 .min_size(vec2(0.0, TOOL_H));
             if ui.add(add).on_hover_text("Add a magnet link, URL or .torrent file").clicked() {
                 self.add_link = Some(String::new());
             }
+            ui.add_space(4.0);
             ui.separator();
+            ui.add_space(4.0);
 
             let row = self.selected_row().cloned();
             let primary = row.as_ref().and_then(Action::primary).unwrap_or(Action::Pause);
@@ -428,11 +462,15 @@ impl App {
                 if ui.add(Icon::Gear.toolbar_button()).on_hover_text(hint).clicked() {
                     self.settings_open = true;
                 }
+                ui.add_space(4.0);
+                let width = (ui.available_width() * 0.3).clamp(150.0, 240.0);
                 ui.add(
                     egui::TextEdit::singleline(&mut self.filter)
                         .prefix(Icon::Search.text(13.0).weak())
-                        .hint_text("Filter")
-                        .desired_width(150.0),
+                        .hint_text("Filter torrents")
+                        .margin(vec2(8.0, 4.0))
+                        .min_size(vec2(0.0, TOOL_H))
+                        .desired_width(width),
                 );
             });
         });
@@ -450,15 +488,15 @@ impl App {
         ui.spacing_mut().item_spacing.y = 0.0;
         let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEAD_H), Sense::hover());
         let weak = ui.visuals().weak_text_color();
-        let small = FontId::proportional(11.0);
+        let small = FontId::proportional(12.0);
         let [name, progress, down, up, eta] = columns(head);
         let p = ui.painter();
         text(p, name, "Name", &small, weak, Align2::LEFT_CENTER);
         text(p, progress, "Progress", &small, weak, Align2::LEFT_CENTER);
-        text(p, down, "Down", &small, weak, Align2::RIGHT_CENTER);
-        text(p, up, "Up", &small, weak, Align2::RIGHT_CENTER);
+        text(p, down, "Download", &small, weak, Align2::RIGHT_CENTER);
+        text(p, up, "Upload", &small, weak, Align2::RIGHT_CENTER);
         text(p, eta, "ETA", &small, weak, Align2::RIGHT_CENTER);
-        rule(ui, head);
+        rule(ui, head, theme::palette(ui.visuals()).line);
 
         let mut reveal_selected = false;
         let mut chosen: Option<(Action, TorrentRow)> = None;
@@ -498,29 +536,26 @@ impl App {
     }
 
     fn inspector_header(&mut self, ui: &mut Ui) {
-        let summary = self.selected_row().map(|row| {
-            let size = if row.total_bytes == 0 {
-                "size unknown".to_owned()
-            } else {
-                format!("{} of {}", Bytes(row.done_bytes), Bytes(row.total_bytes))
-            };
-            format!("{}  ·  {size}  ·  {} {}", row.state.label(), row.peers, plural(row.peers, "peer"))
-        });
-        ui.horizontal(|ui| {
-            if self.inspector.open {
-                let p = theme::palette(ui.visuals());
-                for (tab, label) in [(Tab::Overview, "Overview"), (Tab::Files, "Files")] {
-                    let button = if self.inspector.tab == tab {
-                        egui::Button::new(RichText::new(label).color(p.text)).fill(p.win).stroke(Stroke::new(1.0, p.line))
-                    } else {
-                        egui::Button::new(RichText::new(label).color(p.muted)).frame_when_inactive(false)
-                    };
-                    if ui.add(button.corner_radius(5).min_size(vec2(0.0, 24.0))).clicked() {
-                        self.inspector.tab = tab;
-                    }
+        let summary = self
+            .selected_row()
+            .map(|row| format!("{}  ·  {} {}", row.state.label(), row.peers, plural(row.peers, "peer")));
+        bar(ui, TABS_H, |ui| {
+            ui.spacing_mut().item_spacing.x = 20.0;
+            let p = theme::palette(ui.visuals());
+            for (tab, label) in [(Tab::Overview, "Overview"), (Tab::Files, "Files")] {
+                let current = self.inspector.open && self.inspector.tab == tab;
+                let color = if current { p.accent } else { p.muted };
+                let button = egui::Button::new(RichText::new(label).color(color)).frame(false).min_size(vec2(0.0, TABS_H));
+                let resp = ui.add(button);
+                if current {
+                    ui.painter().hline(resp.rect.x_range(), resp.rect.bottom() - 1.0, Stroke::new(2.0, p.accent));
+                }
+                if resp.clicked() {
+                    self.inspector = Inspector { open: true, tab };
                 }
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
                 let caret = if self.inspector.open { Icon::CaretDown } else { Icon::CaretUp };
                 if ui
                     .add(egui::Button::new(caret.text(14.0).weak()).frame_when_inactive(false).min_size(vec2(24.0, 24.0)))
@@ -530,7 +565,7 @@ impl App {
                     self.inspector.open = !self.inspector.open;
                 }
                 if let Some(summary) = summary {
-                    ui.add(egui::Label::new(RichText::new(summary).weak()).truncate());
+                    ui.add(egui::Label::new(RichText::new(summary).size(12.0).weak()).truncate());
                 }
             });
         });
@@ -543,8 +578,9 @@ impl App {
         };
         let tab = self.inspector.tab;
         let details = self.selected_details().cloned();
+        let history = self.history.of(row.id);
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| match tab {
-            Tab::Overview => overview(ui, &row, details.as_ref()),
+            Tab::Overview => overview(ui, &row, details.as_ref(), &history),
             Tab::Files => files(ui, details.as_ref()),
         });
     }
@@ -554,14 +590,15 @@ impl App {
             .rows
             .iter()
             .fold((0, 0), |(d, u), r| (d + r.down_bps, u + r.up_bps));
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 14.0;
-            rate(ui, Icon::ArrowDown, down);
-            rate(ui, Icon::ArrowUp, up);
+        bar(ui, STATUS_H, |ui| {
+            ui.spacing_mut().item_spacing.x = 16.0;
+            let p = theme::palette(ui.visuals());
+            rate(ui, Icon::ArrowDown, down, p.accent);
+            rate(ui, Icon::ArrowUp, up, p.ok);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let n = self.rows.len();
-                ui.weak(format!("{n} {}", plural(n as u32, "torrent")));
-                let folder = egui::Button::new(RichText::new(tilde(&self.settings.download_dir)).weak()).frame(false);
+                ui.label(RichText::new(format!("{n} {}", plural(n as u32, "torrent"))).size(12.0));
+                let folder = egui::Button::new(RichText::new(tilde(&self.settings.download_dir)).size(12.0).weak()).frame(false);
                 if ui.add(folder).on_hover_text("Change the download folder").clicked() {
                     self.pick_download_dir();
                 }
@@ -725,6 +762,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let fresh = self.inbox.lock().unwrap().take();
         if let Some(rows) = fresh {
+            self.history.record(&rows);
             self.set_rows(rows);
         }
 
@@ -746,24 +784,29 @@ impl eframe::App for App {
 
         let p = theme::palette(ui.visuals());
         egui::Panel::top("toolbar")
-            .frame(egui::Frame::new().fill(p.pane).inner_margin(egui::Margin::symmetric(10, 7)))
+            .frame(egui::Frame::new().fill(p.pane).inner_margin(egui::Margin::symmetric(13, 6)))
             .show(ui, |ui| self.toolbar(ui));
 
         egui::Panel::bottom("status")
-            .frame(egui::Frame::new().fill(p.win).inner_margin(egui::Margin::symmetric(14, 4)))
+            .frame(egui::Frame::new().fill(p.pane).inner_margin(egui::Margin::symmetric(13, 0)))
             .show(ui, |ui| self.status(ui));
 
         egui::Panel::bottom("inspector")
             .resizable(false)
-            .frame(egui::Frame::new().fill(p.pane).inner_margin(egui::Margin::symmetric(8, 4)))
+            .frame(egui::Frame::new().fill(p.inset))
             .show(ui, |ui| {
-                self.inspector_header(ui);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                egui::Frame::new()
+                    .inner_margin(egui::Margin::symmetric(13, 0))
+                    .show(ui, |ui| self.inspector_header(ui));
                 if self.inspector.open {
-                    ui.separator();
+                    let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+                    ui.painter().rect_filled(line, CornerRadius::ZERO, p.line);
                     ui.allocate_ui(vec2(ui.available_width(), INSPECTOR_BODY_H), |ui| {
                         ui.set_min_height(INSPECTOR_BODY_H);
+                        ui.spacing_mut().item_spacing.y = 6.0;
                         egui::Frame::new()
-                            .inner_margin(egui::Margin::symmetric(6, 2))
+                            .inner_margin(egui::Margin::symmetric(13, 10))
                             .show(ui, |ui| self.inspector_body(ui));
                     });
                 }
@@ -779,44 +822,101 @@ impl eframe::App for App {
     }
 }
 
-fn overview(ui: &mut Ui, row: &TorrentRow, details: Option<&TorrentDetails>) {
+fn overview(ui: &mut Ui, row: &TorrentRow, details: Option<&TorrentDetails>, history: &[(u64, u64)]) {
+    ui.spacing_mut().item_spacing.x = 28.0;
+    ui.columns(2, |cols| {
+        for col in cols.iter_mut() {
+            col.spacing_mut().item_spacing.x = 8.0;
+        }
+        facts(&mut cols[0], row, details);
+        speeds(&mut cols[1], row, history);
+    });
+}
+
+fn facts(ui: &mut Ui, row: &TorrentRow, details: Option<&TorrentDetails>) {
+    let p = theme::palette(ui.visuals());
     if let TorrentState::Error(e) = &row.state {
-        ui.add(egui::Label::new(RichText::new(e).color(ui.visuals().error_fg_color)).wrap());
-        ui.add_space(4.0);
+        ui.add(egui::Label::new(RichText::new(e).color(p.err)).wrap());
     }
     let size = if row.total_bytes == 0 {
         "-".to_owned()
     } else {
-        format!("{} / {}", Bytes(row.done_bytes), Bytes(row.total_bytes))
+        format!("{} of {}", Bytes(row.done_bytes), Bytes(row.total_bytes))
     };
     let folder = details.map_or("-".to_owned(), |d| tilde(&d.folder));
     let hash = details.map_or("-", |d| d.info_hash.as_str());
-    let half = ((ui.available_width() - 2.0 * 92.0 - 3.0 * 12.0) / 2.0).max(60.0);
-    egui::Grid::new("overview")
-        .num_columns(4)
-        .min_col_width(92.0)
-        .spacing(vec2(12.0, 6.0))
+    let value_w = (ui.available_width() - KEY_W - 8.0).max(40.0);
+    ui.spacing_mut().interact_size.y = 16.0;
+    egui::Grid::new("facts")
+        .num_columns(2)
+        .min_col_width(KEY_W)
+        .spacing(vec2(8.0, 5.0))
         .show(ui, |ui| {
-            let pair = |ui: &mut Ui, key: &str, value: RichText| {
+            for (key, value) in [
+                ("Status", RichText::new(row.state.label()).color(state_color(&row.state, p))),
+                ("Downloaded", RichText::new(size)),
+                ("Time left", RichText::new(Eta(row.eta).to_string())),
+                ("Saved in", RichText::new(folder)),
+                ("Info hash", RichText::new(hash).monospace().size(11.0)),
+            ] {
                 ui.weak(key);
                 ui.scope(|ui| {
-                    ui.set_width(half);
+                    ui.set_width(value_w);
                     ui.add(egui::Label::new(value).truncate());
                 });
-            };
-            pair(ui, "State", RichText::new(row.state.label()));
-            pair(ui, "Peers", RichText::new(row.peers.to_string()));
-            ui.end_row();
-            pair(ui, "Downloaded", RichText::new(size));
-            pair(ui, "ETA", RichText::new(Eta(row.eta).to_string()));
-            ui.end_row();
-            pair(ui, "Down", RichText::new(format!("{}/s", Bytes(row.down_bps))));
-            pair(ui, "Up", RichText::new(format!("{}/s", Bytes(row.up_bps))));
-            ui.end_row();
-            pair(ui, "Saved in", RichText::new(folder));
-            pair(ui, "Info hash", RichText::new(hash).monospace().size(11.0));
-            ui.end_row();
+                ui.end_row();
+            }
         });
+}
+
+/// Current rates over a graph of the last [`SAMPLES`] seconds.
+fn speeds(ui: &mut Ui, row: &TorrentRow, history: &[(u64, u64)]) {
+    let p = theme::palette(ui.visuals());
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 16.0;
+        rate(ui, Icon::ArrowDown, row.down_bps, p.accent);
+        rate(ui, Icon::ArrowUp, row.up_bps, p.ok);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(RichText::new("Last 60s").small().weak())
+        });
+    });
+    ui.add_space(2.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), GRAPH_H), Sense::hover());
+    let painter = ui.painter_at(rect.expand(1.0));
+    for i in 0..4 {
+        let y = rect.top() + 0.5 + i as f32 * (rect.height() - 1.0) / 3.0;
+        let line = [pos2(rect.left(), y), pos2(rect.right(), y)];
+        painter.extend(egui::Shape::dashed_line(&line, Stroke::new(1.0, p.line), 3.0, 4.0));
+    }
+    if history.len() < 2 {
+        return;
+    }
+    let peak = history.iter().map(|&(d, u)| d.max(u)).max().unwrap_or(0).max(1) as f32;
+    let step = rect.width() / (SAMPLES - 1) as f32;
+    let newest = history.len() - 1;
+    for (pick, color) in [(0, p.accent), (1, p.ok)] {
+        let points: Vec<_> = history
+            .iter()
+            .enumerate()
+            .map(|(i, &(d, u))| {
+                let v = if pick == 0 { d } else { u } as f32;
+                pos2(rect.right() - (newest - i) as f32 * step, rect.bottom() - 1.0 - v / peak * (rect.height() - 6.0))
+            })
+            .collect();
+        let mut area = egui::Mesh::default();
+        let fill = color.gamma_multiply(0.14);
+        for (i, &pt) in points.iter().enumerate() {
+            area.colored_vertex(pt, fill);
+            area.colored_vertex(pos2(pt.x, rect.bottom()), fill);
+            if i > 0 {
+                let b = 2 * i as u32;
+                area.add_triangle(b - 2, b - 1, b);
+                area.add_triangle(b - 1, b + 1, b);
+            }
+        }
+        painter.add(area);
+        painter.line(points, Stroke::new(1.5, color));
+    }
 }
 
 fn files(ui: &mut Ui, details: Option<&TorrentDetails>) {
@@ -836,7 +936,7 @@ fn files(ui: &mut Ui, details: Option<&TorrentDetails>) {
         text(p, path, &f.path.display().to_string(), &font, ui.visuals().text_color(), Align2::LEFT_CENTER);
         text(p, size, &Bytes(f.len).to_string(), &font, weak, Align2::RIGHT_CENTER);
         text(p, done, &format!("{pct}%"), &font, weak, Align2::RIGHT_CENTER);
-        rule(ui, rect);
+        rule(ui, rect, theme::palette(ui.visuals()).hairline);
     }
 }
 
@@ -845,41 +945,74 @@ fn paint_row(ui: &Ui, rect: Rect, row: &TorrentRow, selected: bool, hovered: boo
     let p = ui.painter();
     if selected {
         p.rect_filled(rect, CornerRadius::ZERO, palette.sel);
+        p.rect_filled(rect.with_max_x(rect.left() + 3.0), CornerRadius::ZERO, palette.accent);
     } else if hovered {
         p.rect_filled(rect, CornerRadius::ZERO, palette.pane);
     }
-    rule(ui, rect);
+    rule(ui, rect, palette.hairline);
 
     let [name, progress, down, up, eta] = columns(rect);
     let color = state_color(&row.state, palette);
-    let dot = pos2(name.left() + 4.0, name.center().y);
-    if row.state == TorrentState::Resolving {
-        p.circle_stroke(dot, 3.5, Stroke::new(1.2, color));
-    } else {
-        p.circle_filled(dot, 4.0, color);
-    }
+    state_icon(p, pos2(name.left() + 8.0, name.center().y), &row.state, color);
 
     let font = FontId::proportional(13.0);
-    let dim = if selected { palette.text } else { palette.muted };
-    text(p, name.with_min_x(name.left() + 16.0), &row.name, &font, palette.text, Align2::LEFT_CENTER);
+    text(p, name.with_min_x(name.left() + 24.0), &row.name, &font, palette.text, Align2::LEFT_CENTER);
 
-    let track = Rect::from_center_size(
-        pos2(progress.left() + (progress.width() - 38.0) / 2.0, progress.center().y),
-        vec2(progress.width() - 38.0, 4.0),
+    let track = Rect::from_min_size(
+        pos2(progress.left(), progress.center().y - 2.0),
+        vec2(progress.width() - 44.0, 4.0),
     );
     p.rect_filled(track, CornerRadius::same(2), palette.track);
     if row.total_bytes > 0 {
         let fill = track.with_max_x(track.left() + track.width() * row.fraction());
         p.rect_filled(fill, CornerRadius::same(2), color);
         let pct = format!("{:.0}%", row.fraction() * 100.0);
-        let small = FontId::proportional(11.0);
+        let small = FontId::proportional(12.0);
         text(p, progress.with_min_x(track.right()), &pct, &small, palette.muted, Align2::RIGHT_CENTER);
     }
 
+    let value = |rect: Rect, s: String| {
+        let color = if s == "-" { palette.muted } else { palette.text };
+        text(p, rect, &s, &font, color, Align2::RIGHT_CENTER);
+    };
     let speed = |bps: u64| if bps == 0 { "-".to_owned() } else { format!("{}/s", Bytes(bps)) };
-    text(p, down, &speed(row.down_bps), &font, dim, Align2::RIGHT_CENTER);
-    text(p, up, &speed(row.up_bps), &font, dim, Align2::RIGHT_CENTER);
-    text(p, eta, &Eta(row.eta).to_string(), &font, dim, Align2::RIGHT_CENTER);
+    value(down, speed(row.down_bps));
+    value(up, speed(row.up_bps));
+    value(eta, Eta(row.eta).to_string());
+}
+
+/// A ring in the state's color with a glyph for the state inside.
+fn state_icon(p: &egui::Painter, c: egui::Pos2, state: &TorrentState, color: Color32) {
+    let stroke = Stroke::new(1.4, color);
+    p.circle_stroke(c, 7.0, stroke);
+    let at = |x: f32, y: f32| pos2(c.x + x, c.y + y);
+    match state {
+        TorrentState::Downloading => {
+            p.line_segment([at(0.0, -3.5), at(0.0, 3.0)], stroke);
+            p.line(vec![at(-3.0, 0.2), at(0.0, 3.2), at(3.0, 0.2)], stroke);
+        }
+        TorrentState::Seeding => {
+            p.line_segment([at(0.0, 3.5), at(0.0, -3.0)], stroke);
+            p.line(vec![at(-3.0, -0.2), at(0.0, -3.2), at(3.0, -0.2)], stroke);
+        }
+        TorrentState::Paused => {
+            p.line_segment([at(-1.8, -3.0), at(-1.8, 3.0)], stroke);
+            p.line_segment([at(1.8, -3.0), at(1.8, 3.0)], stroke);
+        }
+        TorrentState::Stopped => {
+            p.rect_filled(Rect::from_center_size(c, vec2(5.5, 5.5)), CornerRadius::same(1), color);
+        }
+        TorrentState::Checking => {
+            for x in [-3.0, 0.0, 3.0] {
+                p.circle_filled(at(x, 0.0), 1.0, color);
+            }
+        }
+        TorrentState::Error(_) => {
+            p.line_segment([at(0.0, -3.5), at(0.0, 0.8)], stroke);
+            p.circle_filled(at(0.0, 3.2), 1.0, color);
+        }
+        TorrentState::Resolving => {}
+    }
 }
 
 fn columns(rect: Rect) -> [Rect; 5] {
@@ -904,9 +1037,17 @@ fn text(p: &egui::Painter, rect: Rect, s: &str, font: &FontId, color: Color32, a
     p.galley(pos, galley, color);
 }
 
-fn rule(ui: &Ui, rect: Rect) {
-    let stroke = Stroke::new(1.0, theme::palette(ui.visuals()).line);
-    ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, stroke);
+fn rule(ui: &Ui, rect: Rect, color: Color32) {
+    ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, color));
+}
+
+/// A full-width row of fixed height with its contents centered vertically.
+fn bar(ui: &mut Ui, height: f32, add_contents: impl FnOnce(&mut Ui)) {
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), height), layout, |ui| {
+        ui.set_min_height(height);
+        add_contents(ui);
+    });
 }
 
 fn state_color(state: &TorrentState, p: &Palette) -> Color32 {
@@ -1004,11 +1145,11 @@ fn tilde(path: &Path) -> String {
     }
 }
 
-fn rate(ui: &mut Ui, arrow: Icon, bps: u64) {
+fn rate(ui: &mut Ui, arrow: Icon, bps: u64, color: Color32) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        ui.label(arrow.text(12.0).weak());
-        ui.weak(format!("{}/s", Bytes(bps)));
+        ui.label(arrow.text(12.0).color(color));
+        ui.label(RichText::new(format!("{}/s", Bytes(bps))).size(12.0).color(color));
     });
 }
 
