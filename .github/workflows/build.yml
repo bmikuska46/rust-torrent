@@ -23,6 +23,19 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
+      # The app compares its own version with the latest release tag, so a release built
+      # with a stale Cargo.toml version would offer itself as an update forever.
+      - name: Check the tag matches the package version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          # Windows checks Cargo.toml out with CRLF line endings.
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1 | tr -d '\r')
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
+            exit 1
+          fi
+
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y pkg-config libssl-dev
@@ -70,11 +83,33 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: assets/update-key.pub
+          sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
+      # The app installs an update only if its signature, made with this key, names the
+      # version and the file.
+      - name: Sign release files
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+        run: |
+          curl -fsSL -o minisign.tar.gz https://github.com/jedisct1/minisign/releases/download/2.0.1/minisign-2.0.1-linux.tar.gz
+          echo "a6e6f0eb5affcd13b730fcd04acc0537c9260ef03eee0b510af2c35255c4273d  minisign.tar.gz" | sha256sum -c
+          tar xzf minisign.tar.gz
+          printf '%s\n' "$MINISIGN_SECRET_KEY" > minisign.key
+          version=${GITHUB_REF_NAME#v}
+          for file in dist/*; do
+            minisign-linux/x86_64/minisign -S -s minisign.key -t "rusTorrent $version $(basename "$file")" -m "$file"
+          done
+          rm minisign.key
+          minisign-linux/x86_64/minisign -V -p assets/update-key.pub -m dist/rusTorrent-linux-amd64.deb
       - uses: softprops/action-gh-release@v3
         with:
           files: dist/*
           generate_release_notes: true
+          # A tag like v0.3.0-rc.1 is a pre-release, which the app's update check skips.
+          prerelease: ${{ contains(github.ref_name, '-') }}

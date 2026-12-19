@@ -19,8 +19,10 @@ mod autostart;
 mod open_urls;
 mod settings;
 mod theme;
+mod update;
 use settings::Settings;
 use theme::Palette;
+use update::Updater;
 
 type Inbox = Arc<Mutex<Option<Vec<TorrentRow>>>>;
 
@@ -70,6 +72,8 @@ pub fn run(rt: &tokio::runtime::Runtime, sources: Vec<String>) -> anyhow::Result
     };
 
     open_urls::listen();
+    let updater = Updater::new(rt.handle().clone(), settings.check_updates);
+    let app_updater = updater.clone();
     let app_engine = engine.clone();
     eframe::run_native(
         "rust-torrent",
@@ -77,6 +81,7 @@ pub fn run(rt: &tokio::runtime::Runtime, sources: Vec<String>) -> anyhow::Result
         Box::new(move |cc| {
             theme::install(&cc.egui_ctx);
             open_urls::attach(&cc.egui_ctx);
+            app_updater.start(cc.egui_ctx.clone());
             let inbox = Inbox::default();
             let ctx = cc.egui_ctx.clone();
             let sink = inbox.clone();
@@ -101,12 +106,14 @@ pub fn run(rt: &tokio::runtime::Runtime, sources: Vec<String>) -> anyhow::Result
                 settings_open: false,
                 login_error: None,
                 confirm_remove: None,
+                updater: app_updater,
             }))
         }),
     )
     .map_err(|e| anyhow::anyhow!("GUI failed: {e}"))?;
 
     rt.block_on(engine.shutdown());
+    updater.relaunch_if_installed();
     Ok(())
 }
 
@@ -269,6 +276,7 @@ struct App {
     /// Port and UPnP the engine started with; changing them takes a restart.
     launched_with: (u16, bool),
     confirm_remove: Option<(TorrentId, String)>,
+    updater: Updater,
 }
 
 /// Down and up rates of each torrent over the last [`SAMPLES`] engine updates, oldest first.
@@ -363,6 +371,7 @@ impl App {
         settings.save(&self.state_dir);
         self.engine.set_seed(settings.seed);
         self.engine.set_limits(settings.limits());
+        self.updater.set_enabled(settings.check_updates);
         self.settings = settings;
     }
 
@@ -606,6 +615,53 @@ impl App {
         });
     }
 
+    fn update_bar(&mut self, ui: &mut Ui, state: update::State) {
+        use update::State;
+        let (State::Available(release) | State::Installing(release) | State::Failed(release, _)) = &state else {
+            return;
+        };
+        bar(ui, STATUS_H + 4.0, |ui| {
+            let p = theme::palette(ui.visuals());
+            // Buttons go first so a long error message cannot push them out of the window.
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if !matches!(state, State::Installing(_)) {
+                    if ui.button("Later").clicked() {
+                        self.updater.dismiss();
+                    }
+                    if self.updater.can_install() {
+                        let label = if matches!(state, State::Failed(..)) { "Try again" } else { "Update and restart" };
+                        let button = egui::Button::new(RichText::new(label).color(p.on_accent)).fill(p.accent);
+                        if ui.add(button).on_hover_text("Torrents pick up where they left off").clicked() {
+                            self.updater.install();
+                        }
+                        if ui.link("What's new").clicked() {
+                            update::open_page(&release.page);
+                        }
+                    } else {
+                        let button = egui::Button::new(RichText::new("Download").color(p.on_accent)).fill(p.accent);
+                        if ui.add(button).clicked() {
+                            update::open_page(&release.page);
+                        }
+                    }
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| match &state {
+                    State::Available(r) => {
+                        ui.add(egui::Label::new(format!("rusTorrent {} is available.", r.version)).truncate());
+                    }
+                    State::Installing(r) => {
+                        ui.spinner();
+                        ui.add(egui::Label::new(format!("Updating to {}…", r.version)).truncate());
+                    }
+                    State::Failed(r, e) => {
+                        let text = RichText::new(format!("Could not update to {}: {e}", r.version)).color(p.err);
+                        ui.add(egui::Label::new(text).truncate()).on_hover_text(e);
+                    }
+                    State::Current | State::Installed => {}
+                });
+            });
+        });
+    }
+
     fn add_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut link) = self.add_link.take() else { return };
         let mut keep_open = true;
@@ -705,6 +761,13 @@ impl App {
                     ui.label("");
                     ui.checkbox(&mut edited.upnp, "Forward the port on the router (UPnP)");
                     ui.end_row();
+
+                    ui.weak("Updates");
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut edited.check_updates, "Check for new versions");
+                        ui.weak(concat!("you have ", env!("CARGO_PKG_VERSION")));
+                    });
+                    ui.end_row();
                 });
             if let Some(e) = &self.login_error {
                 ui.add_space(6.0);
@@ -786,6 +849,15 @@ impl eframe::App for App {
         egui::Panel::top("toolbar")
             .frame(egui::Frame::new().fill(p.pane).inner_margin(egui::Margin::symmetric(13, 6)))
             .show(ui, |ui| self.toolbar(ui));
+
+        let update = self.updater.state();
+        if update == update::State::Installed {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        } else if update != update::State::Current {
+            egui::Panel::top("update")
+                .frame(egui::Frame::new().fill(p.sel).inner_margin(egui::Margin::symmetric(13, 0)))
+                .show(ui, |ui| self.update_bar(ui, update));
+        }
 
         egui::Panel::bottom("status")
             .frame(egui::Frame::new().fill(p.pane).inner_margin(egui::Margin::symmetric(13, 0)))

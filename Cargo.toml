@@ -17,7 +17,7 @@ required-features = ["windows-app"]
 
 [features]
 default = ["gui"]
-gui = ["dep:eframe", "dep:rfd", "dep:objc2", "dep:objc2-foundation", "dep:winreg"]
+gui = ["dep:eframe", "dep:rfd", "dep:objc2", "dep:objc2-foundation", "dep:winreg", "dep:reqwest", "dep:semver", "dep:minisign-verify"]
 # Also builds rusTorrent.exe, which opens without a console window. Only useful on Windows.
 windows-app = ["gui"]
 
@@ -33,6 +33,9 @@ tokio = { version = "1", default-features = false, features = ["rt-multi-thread"
 
 eframe = { version = "0.37.0", optional = true, default-features = false, features = ["glow", "default_fonts", "clipboard", "x11", "wayland"] }
 rfd = { version = "0.18.0", optional = true, default-features = false, features = ["xdg-portal"] }
+reqwest = { version = "0.13", optional = true, default-features = false, features = ["default-tls"] }
+semver = { version = "1", optional = true }
+minisign-verify = { version = "0.3", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6.5", optional = true }

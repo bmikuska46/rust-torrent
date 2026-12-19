@@ -90,7 +90,24 @@ The gear button at the right of the toolbar, or Cmd+, (Ctrl+, on Linux), opens S
 - Port. Off means a free port is picked on every launch. Fixed keeps one port, which helps if you forward it on the router yourself. If the fixed port is taken, rusTorrent falls back to a free one.
 - Forward the port on the router (UPnP). On by default.
 
+- Check for new versions. On by default. See Updates below.
+
 Changes save as you make them. Speed limits and seeding apply right away, and port changes apply the next time rusTorrent starts.
+
+### Updates
+
+The GUI checks the [latest release](https://github.com/bmikuska46/rust-torrent/releases/latest) when it starts and every 6 hours after that. When a newer version is out, a bar above the table says so. Click "Update and restart" to install it, or Later to hide the bar until the next version. Torrents pick up where they left off after the restart.
+
+- macOS: the new `rusTorrent.app` replaces the one you started, wherever it is. This needs write access to its folder. An app that macOS runs from a translocated copy, because it was never moved out of Downloads, only gets a Download button.
+- Windows: the new `rusTorrent.exe` replaces the one you started. Other file names, such as `rt.exe`, only get a Download button.
+- Linux: the new `.deb` is installed with `pkexec apt-get install`, which asks for your password. Only the packaged `/usr/bin/rt` updates itself.
+- Builds from source only get a Download button that opens the release page.
+
+Every release file is signed with [minisign](https://jedisct1.github.io/minisign/). rusTorrent carries the public key, `assets/update-key.pub`, and refuses a download whose signature does not match it. The signature also names the version and the file, so an older release or a different file cannot pass as the update.
+
+To publish a release, set `version` in `Cargo.toml`, commit, and push a tag with the same version, such as `v0.2.0`. The build fails if the two differ. The release job signs the files with the secret key stored in the `MINISIGN_SECRET_KEY` repository secret and uploads a `.minisig` file next to each one. A tag with a suffix, such as `v0.3.0-rc.1`, is published as a pre-release, and the app does not offer it.
+
+The key pair was made with `minisign -G -E -W`. Keep that form if you ever replace it: `-E` makes an Ed25519 key that the app can check, and `-W` leaves the secret key without a password, which CI needs. A new key also means replacing `assets/update-key.pub`, and copies built with the old key cannot verify releases signed with the new one.
 
 When you quit and reopen rusTorrent, every torrent comes back in the state you left it. Unfinished downloads continue from where they stopped, paused torrents start again, stopped torrents stay stopped, and links that were still fetching metadata are added again.
 

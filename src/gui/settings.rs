@@ -18,6 +18,7 @@ pub struct Settings {
     /// 0 picks a free port on every launch.
     pub listen_port: u16,
     pub upnp: bool,
+    pub check_updates: bool,
 }
 
 /// Kept as a switch plus a value so turning a limit off and on again restores it.
@@ -42,6 +43,7 @@ impl Default for Settings {
             up_limit: Limit { on: false, kib_per_s: 1_000 },
             listen_port: 0,
             upnp: true,
+            check_updates: true,
         }
     }
 }
