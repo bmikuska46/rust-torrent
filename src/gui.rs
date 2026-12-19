@@ -607,8 +607,11 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let n = self.rows.len();
                 ui.label(RichText::new(format!("{n} {}", plural(n as u32, "torrent"))).size(12.0));
-                let folder = egui::Button::new(RichText::new(tilde(&self.settings.download_dir)).size(12.0).weak()).frame(false);
-                if ui.add(folder).on_hover_text("Change the download folder").clicked() {
+                let path = tilde(&self.settings.download_dir);
+                let width = ui.available_width() - ui.spacing().item_spacing.x - 2.0 * ui.spacing().button_padding.x;
+                let text = fit_path(ui, &path, 12.0, width);
+                let folder = egui::Button::new(RichText::new(text).size(12.0).weak()).frame(false).truncate();
+                if ui.add(folder).on_hover_text(format!("{path}\nClick to change the download folder")).clicked() {
                     self.pick_download_dir();
                 }
             });
@@ -719,7 +722,11 @@ impl App {
                 .show(ui, |ui| {
                     ui.weak("Download to");
                     ui.horizontal(|ui| {
-                        ui.label(tilde(&edited.download_dir));
+                        let path = tilde(&edited.download_dir);
+                        let button = text_width(ui, "Change…", egui::TextStyle::Button.resolve(ui.style()).size);
+                        let width = ui.available_width() - button - 2.0 * ui.spacing().button_padding.x - ui.spacing().item_spacing.x;
+                        let text = fit_path(ui, &path, egui::TextStyle::Body.resolve(ui.style()).size, width);
+                        ui.add(egui::Label::new(text).truncate()).on_hover_text(&path);
                         pick_folder = ui.button("Change…").clicked();
                     });
                     ui.end_row();
@@ -1215,6 +1222,21 @@ fn tilde(path: &Path) -> String {
         Some(rest) => Path::new("~").join(rest).display().to_string(),
         None => path.display().to_string(),
     }
+}
+
+/// Shortens a path from the front so it fits in `width`, keeping the folders nearest the
+/// end, which tell paths apart: `…/Media/Films/2024` instead of `~/Media/Fil…`.
+fn fit_path(ui: &Ui, path: &str, size: f32, width: f32) -> String {
+    let sep = std::path::MAIN_SEPARATOR_STR;
+    let parts: Vec<&str> = path.split(sep).collect();
+    std::iter::once(path.to_owned())
+        .chain((1..parts.len()).map(|start| format!("…{sep}{}", parts[start..].join(sep))))
+        .find(|text| text_width(ui, text, size) <= width)
+        .unwrap_or_else(|| format!("…{sep}{}", parts.last().unwrap_or(&"")))
+}
+
+fn text_width(ui: &Ui, text: &str, size: f32) -> f32 {
+    ui.painter().layout_no_wrap(text.to_owned(), egui::FontId::proportional(size), Color32::WHITE).size().x
 }
 
 fn rate(ui: &mut Ui, arrow: Icon, bps: u64, color: Color32) {
