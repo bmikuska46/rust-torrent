@@ -18,7 +18,9 @@ The macOS app is not notarized and the Windows app is unsigned. You may see a wa
 
 ## Start a download
 
-Paste a magnet link into the window or drop a `.torrent` file onto it. You can also click **Add torrent** to browse for a file or enter a torrent URL.
+On macOS, Windows, and Linux (X11 or Wayland), drag a magnet link or a direct torrent download link from your browser into the window. You can also drop one or more `.torrent` files from your file manager. Downloads start in your configured folder.
+
+Use a link to the torrent itself. A link to a web page describing it will fail. You can also paste a magnet link or click **Add torrent** to browse for a file or enter a torrent URL.
 
 Select a torrent to see its speed and peers in **Overview** or check individual progress in **Files**. Click the gear to change the download folder, set speed limits, or turn off seeding.
 

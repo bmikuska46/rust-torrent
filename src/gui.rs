@@ -81,6 +81,8 @@ pub fn run(rt: &tokio::runtime::Runtime, sources: Vec<String>) -> anyhow::Result
         Box::new(move |cc| {
             theme::install(&cc.egui_ctx);
             open_urls::attach(&cc.egui_ctx);
+            #[cfg(any(target_os = "macos", windows))]
+            open_urls::register_drops(cc);
             app_updater.start(cc.egui_ctx.clone());
             let inbox = Inbox::default();
             let ctx = cc.egui_ctx.clone();
@@ -107,6 +109,8 @@ pub fn run(rt: &tokio::runtime::Runtime, sources: Vec<String>) -> anyhow::Result
                 login_error: None,
                 confirm_remove: None,
                 updater: app_updater,
+                #[cfg(target_os = "linux")]
+                _drops: open_urls::linux::register(cc),
             }))
         }),
     )
@@ -277,6 +281,8 @@ struct App {
     launched_with: (u16, bool),
     confirm_remove: Option<(TorrentId, String)>,
     updater: Updater,
+    #[cfg(target_os = "linux")]
+    _drops: Option<open_urls::linux::Drops>,
 }
 
 /// Down and up rates of each torrent over the last [`SAMPLES`] engine updates, oldest first.
@@ -489,7 +495,7 @@ impl App {
         let visible = self.visible();
         if self.rows.is_empty() {
             ui.centered_and_justified(|ui| {
-                ui.weak("Click + Add, paste a magnet link, or drop a .torrent file on this window.");
+                ui.weak("Click + Add, paste a magnet link, or drop a torrent link or file here.");
             });
             return;
         }

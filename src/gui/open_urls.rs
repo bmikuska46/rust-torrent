@@ -1,6 +1,6 @@
-//! Magnet links and .torrent files that macOS asks rusTorrent to open.
+//! Queue native drops and macOS open events for the UI thread.
 //!
-//! winit does not forward these, so the Apple Events are taken directly. The handlers go in
+//! On macOS, winit does not forward open events. The Apple Event handlers go in
 //! once AppKit says it will finish launching, which is after it installs its own defaults
 //! and before it delivers the event that launched the app.
 
@@ -109,5 +109,67 @@ mod mac {
         }
         // The notification center and the event manager hold it weakly; it has to outlive the app.
         std::mem::forget(handler);
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod mac_drops;
+#[cfg(target_os = "macos")]
+pub use mac_drops::register_drops;
+
+fn source(text: &str, allow_file: bool) -> Option<String> {
+    let text = text.trim();
+    if text.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let url = url::Url::parse(text).ok()?;
+    match url.scheme() {
+        "magnet" if url.query().is_some() => Some(url.into()),
+        "http" | "https" if url.has_host() => Some(url.into()),
+        "file" if allow_file => {
+            let path = url.to_file_path().ok()?;
+            path.extension()?.eq_ignore_ascii_case("torrent").then(|| url.into())
+        }
+        _ => None,
+    }
+}
+
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+pub use windows::register_drops;
+
+#[cfg(target_os = "linux")]
+pub mod linux;
+
+#[cfg(any(target_os = "linux", test))]
+fn uri_list(text: &str) -> Vec<String> {
+    text.lines().filter_map(|line| source(line, true)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_uri_lists_with_comments_and_multiple_sources() {
+        let link = "https://example.org/download?id=123&token=abc";
+        let magnet = "magnet:?xt=urn:btih:0123456789012345678901234567890123456789";
+        let file = "file:///C:/test%20file.TORRENT";
+        let list = format!("# comment\r\n{link}\r\n{magnet}\n{file}\nfile:///C:/other.txt\n");
+        assert_eq!(uri_list(&list), [link, magnet, file]);
+    }
+
+    #[test]
+    fn ignores_unrelated_text_and_local_paths_disguised_as_links() {
+        for text in [
+            "some text",
+            "/tmp/file.torrent",
+            "file:///C:/file.torrent",
+            "javascript:alert(1)",
+            "https://example.org/ title",
+        ] {
+            assert_eq!(source(text, false), None);
+        }
     }
 }

@@ -3848,6 +3848,8 @@ name = "rust-torrent"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "calloop 0.14.5",
+ "calloop-wayland-source 0.4.1",
  "clap",
  "directories",
  "eframe",
@@ -3855,6 +3857,7 @@ dependencies = [
  "minisign-verify",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
+ "raw-window-handle",
  "reqwest",
  "rfd",
  "semver",
@@ -3862,7 +3865,12 @@ dependencies = [
  "serde_json",
  "tokio",
  "url",
+ "wayland-backend",
+ "wayland-client",
+ "windows",
+ "windows-core",
  "winreg",
+ "x11rb",
 ]
 
 [[package]]
