@@ -115,8 +115,11 @@ The GUI keeps its state in the per-user data folder, which is `~/Library/Applica
 - `settings.json` holds the settings above.
 - `pending.json` holds torrents that were still being added, such as a magnet link waiting for metadata.
 - `stopped.json` holds the info hashes of stopped torrents.
+- `lock` is held by the running copy, and `inbox/` passes it what other copies were asked to open.
 
-The CLI keeps no state of its own. Resuming works from the files already in the output folder.
+Only one copy of the app runs at a time, because two copies would overwrite each other's torrent list. Opening the app, a magnet link, or a `.torrent` file while it runs hands the item to the running copy and brings its window to the front. The system releases the lock when the app quits or crashes, so never delete the file by hand. If the running copy does not respond within 30 seconds, the item waits in `inbox/` until it does or until the next start.
+
+The CLI commands `rt get` and `rt list-files` do not use this folder, so they work while the app runs. The CLI keeps no state of its own. Resuming works from the files already in the output folder.
 
 ## Tests
 
@@ -124,4 +127,4 @@ The CLI keeps no state of its own. Resuming works from the files already in the 
 cargo test --release
 ```
 
-The integration tests seed a random multi-file torrent from a local librqbit session. They download it through the app's engine with DHT off and compare the bytes. They also check that the torrent list survives an engine restart, and that a paused torrent starts again after a restart while a stopped one does not.
+The integration tests seed a random multi-file torrent from a local librqbit session. They download it through the app's engine with DHT off and compare the bytes. They also check that the torrent list survives an engine restart, and that a paused torrent starts again after a restart while a stopped one does not. Other tests check that a second copy hands its links and files to the running one, and that a crashed copy does not block the next start.

@@ -1,4 +1,4 @@
-//! Queue native drops and macOS open events for the UI thread.
+//! Queue native drops and macOS open events for the UI thread, and bring its window forward.
 //!
 //! On macOS, winit does not forward open events. The Apple Event handlers go in
 //! once AppKit says it will finish launching, which is after it installs its own defaults
@@ -27,14 +27,34 @@ pub fn take() -> Vec<String> {
     std::mem::take(&mut *QUEUE.lock().unwrap())
 }
 
+/// Shows the window to someone who opened a link, a file or the app itself elsewhere.
+pub fn raise() {
+    let Some(ctx) = CTX.get() else { return };
+    let send = |command| ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, command);
+    send(egui::ViewportCommand::Minimized(false));
+    send(egui::ViewportCommand::Focus);
+    // Wayland does not let an app take the focus, only ask for it.
+    if cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        send(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+    }
+}
+
 #[cfg(target_os = "macos")]
-pub use mac::listen;
+pub use mac::{launch_events, listen};
 
 #[cfg(not(target_os = "macos"))]
 pub fn listen() {}
 
+/// Other systems pass what to open as arguments.
+#[cfg(not(target_os = "macos"))]
+pub fn launch_events() -> Vec<String> {
+    Vec::new()
+}
+
 #[cfg(target_os = "macos")]
 mod mac {
+    use std::time::{Duration, Instant};
+
     use objc2::{
         ClassType, define_class, msg_send,
         rc::Retained,
@@ -109,6 +129,29 @@ mod mac {
         }
         // The notification center and the event manager hold it weakly; it has to outlive the app.
         std::mem::forget(handler);
+    }
+
+    /// Collects what a copy that will not open a window was launched to open. Waits a moment,
+    /// because the event arrives after the launch and there may be none.
+    pub fn launch_events() -> Vec<String> {
+        listen();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mode = NSString::from_str("kCFRunLoopDefaultMode");
+        let mut sources = Vec::new();
+        unsafe {
+            let app: Retained<AnyObject> = msg_send![objc2::class!(NSApplication), sharedApplication];
+            let _: () = msg_send![&app, finishLaunching];
+            while sources.is_empty() && Instant::now() < deadline {
+                let until: Retained<AnyObject> =
+                    msg_send![objc2::class!(NSDate), dateWithTimeIntervalSinceNow: 0.1f64];
+                let event: Option<Retained<AnyObject>> = msg_send![&app, nextEventMatchingMask: usize::MAX, untilDate: &*until, inMode: &*mode, dequeue: true];
+                if let Some(event) = event {
+                    let _: () = msg_send![&app, sendEvent: &*event];
+                }
+                sources = super::take();
+            }
+        }
+        sources
     }
 }
 

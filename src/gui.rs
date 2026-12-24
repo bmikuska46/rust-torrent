@@ -11,7 +11,10 @@ use eframe::egui::{
     text::{LayoutJob, TextFormat, TextWrapping},
     vec2,
 };
-use rust_torrent::engine::{Engine, EngineConfig, TorrentDetails, TorrentId, TorrentRow, TorrentState};
+use rust_torrent::{
+    engine::{self, Engine, EngineConfig, TorrentDetails, TorrentId, TorrentRow, TorrentState},
+    instance::{self, HandOver, Instance},
+};
 
 use crate::fmt::{Bytes, Eta};
 
@@ -41,11 +44,28 @@ const KEY_W: f32 = 96.0;
 const GRAPH_H: f32 = 73.0;
 /// Seconds of speed history kept per torrent, one sample per engine update.
 const SAMPLES: usize = 60;
+/// How often to look for links and files opened by another copy.
+const REQUESTS_EVERY: Duration = Duration::from_millis(250);
+/// Long enough for the running copy to finish starting or quitting.
+const HAND_OVER_PATIENCE: Duration = Duration::from_secs(30);
 
 pub fn run(rt: &tokio::runtime::Runtime, sources: Vec<String>) -> anyhow::Result<()> {
+    let mut sources: Vec<String> = sources.iter().map(|s| engine::absolute_source(s)).collect();
     let dirs = directories::ProjectDirs::from("", "", "rust-torrent")
         .context("cannot determine a data folder for this user")?;
     let state_dir = dirs.data_dir().to_owned();
+    let Some(instance) = Instance::claim(&state_dir)? else {
+        if sources.is_empty() {
+            sources = open_urls::launch_events();
+        }
+        if instance::hand_over(&state_dir, &sources, HAND_OVER_PATIENCE)? == HandOver::NobodyRunning {
+            // A new process, because macOS allows only one event loop in each and
+            // `launch_events` may have used it up.
+            std::process::Command::new(std::env::current_exe()?).arg("gui").spawn()?;
+        }
+        return Ok(());
+    };
+    let instance = Arc::new(instance);
     let settings = Settings::load(&state_dir)?;
 
     let engine = rt.block_on(Engine::start(EngineConfig {
@@ -72,9 +92,11 @@ pub fn run(rt: &tokio::runtime::Runtime, sources: Vec<String>) -> anyhow::Result
     };
 
     open_urls::listen();
+    let requests = rt.spawn(take_requests(instance.clone(), engine.clone(), state_dir.clone()));
     let updater = Updater::new(rt.handle().clone(), settings.check_updates);
     let app_updater = updater.clone();
     let app_engine = engine.clone();
+    let app_state_dir = state_dir.clone();
     eframe::run_native(
         "rust-torrent",
         options,
@@ -104,7 +126,7 @@ pub fn run(rt: &tokio::runtime::Runtime, sources: Vec<String>) -> anyhow::Result
                 history: History::default(),
                 launched_with: (settings.listen_port, settings.upnp),
                 settings,
-                state_dir,
+                state_dir: app_state_dir,
                 settings_open: false,
                 login_error: None,
                 confirm_remove: None,
@@ -116,9 +138,34 @@ pub fn run(rt: &tokio::runtime::Runtime, sources: Vec<String>) -> anyhow::Result
     )
     .map_err(|e| anyhow::anyhow!("GUI failed: {e}"))?;
 
+    // From here on a copy started now waits for this one to quit and then runs itself.
+    requests.abort();
+    let _ = rt.block_on(requests);
+    for source in open_urls::take() {
+        engine.add(&source, saved_download_dir(&state_dir));
+    }
     rt.block_on(engine.shutdown());
+    drop(instance);
     updater.relaunch_if_installed();
     Ok(())
+}
+
+/// Runs apart from the UI, which some desktops stop drawing while its window is hidden.
+async fn take_requests(instance: Arc<Instance>, engine: Engine, state_dir: PathBuf) {
+    loop {
+        let opened = instance.take_requests(|source| {
+            engine.add(source, saved_download_dir(&state_dir));
+        });
+        if opened {
+            open_urls::raise();
+        }
+        tokio::time::sleep(REQUESTS_EVERY).await;
+    }
+}
+
+/// The folder chosen in the settings, for code that runs without the `App`.
+fn saved_download_dir(state_dir: &Path) -> Option<PathBuf> {
+    Settings::load(state_dir).ok().map(|s| s.download_dir)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -835,6 +882,18 @@ impl App {
 }
 
 impl eframe::App for App {
+    /// Unlike `ui`, this also runs while the window is minimized.
+    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let opened = open_urls::take();
+        if opened.is_empty() {
+            return;
+        }
+        for source in opened {
+            self.add(&source);
+        }
+        open_urls::raise();
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let fresh = self.inbox.lock().unwrap().take();
         if let Some(rows) = fresh {
@@ -852,9 +911,6 @@ impl eframe::App for App {
         });
         for path in dropped {
             self.add(&path.to_string_lossy());
-        }
-        for source in open_urls::take() {
-            self.add(&source);
         }
         self.keyboard(ui);
 
