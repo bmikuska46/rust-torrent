@@ -100,7 +100,7 @@ Every release file is signed with [minisign](https://jedisct1.github.io/minisign
 
 ## Publishing a release
 
-To publish a release, set `version` in `Cargo.toml`, commit, and push a tag with the same version, such as `v0.2.0`. The build fails if the two differ. The release job signs the files with the secret key stored in the `MINISIGN_SECRET_KEY` repository secret and uploads a `.minisig` file next to each one. A tag with a suffix, such as `v0.3.0-rc.1`, is published as a pre-release, and the app does not offer it.
+To publish a release, set `version` in `Cargo.toml`, describe the changes for users in `docs/release-notes.md`, commit, and push a tag with the same version, such as `v0.2.0`. The build fails if the two differ. The release job signs the files with the secret key stored in the `MINISIGN_SECRET_KEY` repository secret and uploads a `.minisig` file next to each one. A tag with a suffix, such as `v0.3.0-rc.1`, is published as a pre-release, and the app does not offer it.
 
 The key pair was made with `minisign -G -E -W`. Keep that form if you ever replace it: `-E` makes an Ed25519 key that the app can check, and `-W` leaves the secret key without a password, which CI needs. A new key also means replacing `assets/update-key.pub`, and copies built with the old key cannot verify releases signed with the new one.
 

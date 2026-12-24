@@ -85,7 +85,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          sparse-checkout: assets/update-key.pub
+          sparse-checkout: |
+            assets/update-key.pub
+            docs/release-notes.md
           sparse-checkout-cone-mode: false
       - uses: actions/download-artifact@v8
         with:
@@ -110,6 +112,8 @@ jobs:
       - uses: softprops/action-gh-release@v3
         with:
           files: dist/*
+          body_path: docs/release-notes.md
+          # Adds the list of merged pull requests below the text above.
           generate_release_notes: true
           # A tag like v0.3.0-rc.1 is a pre-release, which the app's update check skips.
           prerelease: ${{ contains(github.ref_name, '-') }}
