@@ -644,9 +644,22 @@ impl Inner {
     }
 }
 
+/// Keeps a relative path to a .torrent file valid in a process with another working folder.
+pub fn absolute_source(source: &str) -> String {
+    let source = source.trim();
+    if is_link(source) || file_uri_path(source).is_some() {
+        return source.to_owned();
+    }
+    std::path::absolute(source).map_or_else(|_| source.to_owned(), |path| path.to_string_lossy().into_owned())
+}
+
+fn is_link(source: &str) -> bool {
+    source.starts_with("magnet:") || source.starts_with("http://") || source.starts_with("https://")
+}
+
 fn parse_source(source: &str) -> anyhow::Result<AddTorrent<'static>> {
     let source = source.trim();
-    if source.starts_with("magnet:") || source.starts_with("http://") || source.starts_with("https://") {
+    if is_link(source) {
         Ok(AddTorrent::from_url(source.to_owned()))
     } else if let Some(path) = file_uri_path(source) {
         AddTorrent::from_local_filename(path.to_str().context("file path is not valid UTF-8")?)
